@@ -22,3 +22,6 @@
 !/docs/icon.png
 !/docs/wordmark.svg
 !/docs/wordmark-dark.svg
+!/licenses/
+!/licenses/*.txt
+!/licenses/*.md

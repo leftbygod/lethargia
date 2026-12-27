@@ -31,7 +31,7 @@ Pinned versions are in [requirements.txt](requirements.txt). The build copies th
 
 - [CPython](https://www.python.org/downloads/release/python-31410/) · PSF and bundled components.
 - Microsoft Visual C++ runtime DLLs are supplied by the Python and Qt distributions.
-- [Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html) · PySide6 Essentials, Addons, WebEngine and Shiboken6. [Qt WebEngine and Chromium](https://doc.qt.io/qt-6/qtwebengine-licensing.html) have additional third-party obligations. The application uses replaceable dynamic libraries.
+- [Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html) · PySide6 Essentials, Addons, WebEngine and Shiboken6. [Qt WebEngine and Chromium](https://doc.qt.io/qt-6/qtwebengine-licensing.html) have additional third-party obligations. The application uses replaceable dynamic libraries. See [runtime notices and source links](licenses/README.md).
 - [PyInstaller](https://pyinstaller.org/en/stable/license.html) · GPL with bootloader exception, and [hooks](https://github.com/pyinstaller/pyinstaller-hooks-contrib). Build tools only.
 - py7zr, inflate64, multivolumefile, pybcj and pyppmd · LGPL-2.1 or later. PyCryptodomeX · BSD and public domain. rarfile · ISC. Pillow · MIT-CMU. psutil · BSD-3-Clause. Brotli and texttable · MIT.
 - altgraph, pefile and setuptools · MIT. packaging · Apache-2.0 or BSD-2-Clause. pywin32-ctypes · BSD-3-Clause.

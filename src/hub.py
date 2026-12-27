@@ -311,9 +311,11 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   xxmi,wwmi=engine_versions()
   import hub_update
   if hub_update.installed():label(l,'Lethargia '+hub_update.installed(),'dim')
-  r=row(l);label(r,'XXMI '+xxmi+'     WWMI '+wwmi+'     Aurora '+releases.display('Aurora')+tr_msg('     Фиксер ')+releases.display(releases.FIX),'dim',False,1);btn(r,tr_msg('Проверить обновления'),lambda:self.scan_releases(True))
+  r=row(l);label(r,'XXMI '+xxmi+'     WWMI '+wwmi+'     Aurora '+releases.display('Aurora')+tr_msg('     Фиксер ')+releases.display(releases.FIX),'dim',False,1)
+  btn(r,'Save and check' if EN else 'Сохранить и проверить',lambda:d.done(2))
   r=row(l);btn(r,'Removed mods' if EN else 'Удалённые моды',lambda:recovery.restore_ui(self,d));btn(r,tr_msg('Резервные копии'),lambda:recovery.options(self,d));btn(r,tr_msg('Отмена'),d.reject);btn(r,tr_msg('Сохранить'),d.accept,'go')
-  if not d.exec():return
+  result=d.exec()
+  if not result:return
   try:
    if self.updating or getattr(self,'jobs',{}) or self.worker and self.worker.isRunning():raise ValueError(tr_msg('Дождись установки'))
    root,dl=[P(w.text().strip()) for w in paths]
@@ -349,6 +351,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
    if self.browser:self.shield.enabled=self.prefs['shield']
    self.change(self.game)
    notify_saved(self,tr_msg('Настройки сохранены')+('  /  '+tr_msg('Язык изменится после перезапуска') if changed else ''))
+   if result==2:self.scan_releases(True)
   except Exception as e:alarm(self,e)
  def site(self,url):
   self.page=5;self.center.setCurrentWidget(self.web);self.catalog(5);self.browser.setUrl(QUrl(url))

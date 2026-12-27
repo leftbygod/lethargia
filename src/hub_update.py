@@ -104,11 +104,13 @@ def offer(window, update):
 
     target = update[0]
     if busy(window) or QApplication.activeModalWidget() or not window.isVisible():
+        window.hint.setText("Update postponed" if EN else "Обновление отложено")
         return
     title = f"Lethargia {target}"
     message = ("Download and install the new version? Lethargia will restart."
                if EN else "Скачать и установить новую версию? Lethargia перезапустится.")
-    if QMessageBox.question(window, title, message) != QMessageBox.Yes:
+    automatic = not window.manual and window.prefs.get('autoInstall', False)
+    if not automatic and QMessageBox.question(window, title, message) != QMessageBox.Yes:
         return
 
     def finished(path):

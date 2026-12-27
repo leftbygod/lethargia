@@ -156,7 +156,7 @@ class ReleaseUI:
   if app:
    import hub_update
    hub_update.offer(self,app)
-   if self.checking:return
+   if self.checking or self.manual:return
   if errors:self.hint.setText(tr_msg('Проверены не все обновления'));self.hint.setToolTip('\n'.join(errors))
   if not changes:
    if self.manual and not app:QMessageBox.information(self,tr_msg('Обновления'),'\n'.join(errors) or tr_msg('Все компоненты обновлены.'))

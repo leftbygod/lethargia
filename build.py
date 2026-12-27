@@ -23,7 +23,7 @@ def compile_cs(source, target, refs, *options):
 
 def notices(app):
     folder = app / "Licenses"
-    folder.mkdir()
+    shutil.copytree(ROOT / "licenses", folder)
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", folder / "Python.txt")
     for line in (ROOT / "requirements.txt").read_text().splitlines():
         name, version = line.split("==")
@@ -31,6 +31,8 @@ def notices(app):
         if package.version != version:
             raise ValueError(f"{name} requires {version}")
         for item in package.files or ():
+            if item.name == "LicenseRef-Qt-Commercial.txt":
+                continue
             if ".dist-info/" in str(item) and ("licenses/" in str(item) or item.name.lower().startswith(("license", "copying", "notice"))):
                 dest = folder / name / Path(*item.parts[1:])
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -64,6 +66,9 @@ def installer(app):
     payload = app.parent / "payload.zip"
     with zipfile.ZipFile(payload, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for file in sorted(app.rglob("*")):
+            # PyInstaller collects this optional GPL-only input plugin and its DLL automatically.
+            if file.name.lower() in ("qtvirtualkeyboardplugin.dll", "qt6virtualkeyboard.dll"):
+                continue
             if file.is_file() and not file.name.endswith(".debug.pak"):
                 archive.write(file, file.relative_to(app).as_posix())
     compile_cs(ROOT / "tools/Setup.cs", target,
