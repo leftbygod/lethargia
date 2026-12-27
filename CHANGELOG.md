@@ -10,3 +10,4 @@ First version of Lethargia for Windows x64.
 - Generated model previews, custom covers, supported hotkey editing and interactive WuWa panels.
 - Tray controls and a resizable map overlay with progress backups for both games.
 - English and Russian interfaces, component updates and verified downloads for stable app updates.
+- An About and credits panel with links to the author, releases, issue tracker, licenses and acknowledgements.

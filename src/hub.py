@@ -105,6 +105,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.fixbtn=iconbtn(side,'build',tr_msg('Исправить моды WuWa'),self.open_fixer)
   iconbtn(side,'folder',tr_msg('Папка модов'),lambda:shell([WU,SP][self.game]))
   iconbtn(side,'keyboard',tr_msg('Быстрая панель, Alt + Shift + M'),lambda:self.overlay.toggle())
+  iconbtn(side,'account_circle','About and credits' if EN else 'О программе и авторах',self.credits)
   iconbtn(side,'settings',tr_msg('Настройки'),self.settings)
   self.center=QStackedWidget();self.center.setObjectName("workspace");l.addWidget(self.center,1)
   self.home=QWidget();self.center.addWidget(self.home);h=stack(self.home,0,0,True)
@@ -259,6 +260,45 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if self.updating or self.checking or self.jobs_busy() or self.validating() or self.worker and self.worker.isRunning():return alarm(self,tr_msg('Дождись завершения проверки'))
   try:Setup(self).exec()
   except Exception as e:alarm(self,e)
+ def credits(self):
+  import hub_update
+  dialog=QDialog(self)
+  dialog.setWindowTitle('About Lethargia' if EN else 'О Lethargia')
+  dialog.setMinimumWidth(540)
+  layout=stack(dialog,20,12)
+  title=row(layout)
+  label(title,'Lethargia','title',False,1)
+  label(title,hub_update.installed(),'dim')
+  label(layout,'Created by leftbygod' if EN else 'Автор проекта — leftbygod','strong')
+  repo='https://github.com/'+hub_update.REPO
+  links=row(layout)
+  for text,url in [('GitHub · leftbygod','https://github.com/leftbygod'),
+                   ('Source code' if EN else 'Исходный код',repo),
+                   ('Releases' if EN else 'Релизы',repo+'/releases'),
+                   ('Report a bug' if EN else 'Сообщить об ошибке',repo+'/issues')]:
+   btn(links,text,lambda url=url:QDesktopServices.openUrl(QUrl(url)))
+  label(layout,'Credits' if EN else 'Авторы и источники','cap')
+  for subject,credit in [
+   ('XXMI · WWMI · XXMI Updater','SpectrumQT'),
+   ('Aurora','Daturaxoxo · Aurora Team'),
+   ('WuWa Mod Fixer','Moonholder'),
+   ('3DMigoto · Deviare-InProcess','3DMigoto contributors · Nektra'),
+   ('Interface and preview inspiration' if EN else 'Идеи интерфейса и превью','Nahida Desktop · myparsleycat'),
+   ('Maps' if EN else 'Карты','WuWaBase · Silver Palace Interactive Map'),
+   ('Mod catalog' if EN else 'Каталог модов','GameBanana'),
+   ('Icons and fonts' if EN else 'Иконки и шрифты','Google Material Icons · Twemoji · Nunito · Great Vibes')]:
+   line=row(layout)
+   label(line,subject,'dim',False,1)
+   label(line,credit,'',True,2)
+  actions=row(layout)
+  btn(actions,'Full credits' if EN else 'Полный список авторов',
+      lambda:QDesktopServices.openUrl(QUrl(repo+'/blob/main/THIRD_PARTY_NOTICES.md')))
+  if (BASE/'Licenses').is_dir():
+   btn(actions,'Licenses' if EN else 'Лицензии',lambda:shell(BASE/'Licenses'))
+  actions.addStretch()
+  btn(actions,tr_msg('Закрыть'),dialog.accept)
+  dialog.exec()
+  dialog.deleteLater()
  def settings(self):
   global WU,SP,DOWNLOADS
   import library,widgets,importer,_winapi

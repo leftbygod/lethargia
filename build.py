@@ -40,9 +40,10 @@ def notices(app):
         dest = folder / name / "METADATA.txt"
         dest.parent.mkdir(exist_ok=True)
         dest.write_text(package.read_text("METADATA"), encoding="utf-8")
-    for name in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
-        if (ROOT / name).exists():
-            shutil.copyfile(ROOT / name, folder / name)
+    shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
+    credits = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf8")
+    credits = credits.replace("](flat/", "](../flat/").replace("](licenses/README.md)", "](README.md)")
+    (folder / "THIRD_PARTY_NOTICES.md").write_text(credits, encoding="utf8")
 
 
 def build(output):

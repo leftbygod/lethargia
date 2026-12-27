@@ -1,0 +1,79 @@
+Lethargia License 1.0
+
+Copyright (c) 2026 leftbygod
+https://github.com/leftbygod/lethargia
+
+1. Scope
+
+This license covers the original Lethargia application code, installer code,
+build scripts and tests authored by leftbygod, in source and compiled form.
+It also covers those portions when included in a modified version.
+
+Third-party software, fonts, artwork, game assets, mods and online services
+retain their own terms. See THIRD_PARTY_NOTICES.md. This license grants no
+rights to third-party material and imposes no restrictions on independent
+use or distribution of third-party components under their own licenses.
+
+2. Permissions
+
+Subject to these terms, you may use, copy, study, build, modify and
+distribute the covered code and your modified versions worldwide, without
+royalties, for noncommercial purposes. You may share source code and
+compiled copies free of charge. Section 3 grants additional rights.
+
+3. Commercial distribution of substantially reworked versions
+
+You may distribute a substantially reworked version commercially, including
+selling copies, and use, build and reproduce it as needed for that purpose.
+A substantially reworked version must contain substantial original changes
+to the covered code that materially change how the application works or
+what it can do. A new core feature or a substantial redesign of a core
+function may qualify. Renaming, rebranding, translation, cosmetic changes,
+repackaging, recompiling, minor fixes or bundling with other products do
+not qualify on their own or in combination.
+
+For each commercial distribution, clearly credit leftbygod as the original
+author of Lethargia or provide a visible link to the original project at
+https://github.com/leftbygod/lethargia. Show this credit or link on the
+distribution page or in the accompanying materials. Section 5 also applies.
+
+4. Original copies and minor modifications
+
+You may not sell, rent, sublicense for a fee or otherwise charge for access
+to or distribution of the covered code, in whole or in part, except as
+permitted in section 3. This ban applies to original and lightly modified
+versions, source code and binaries, including copies in paid bundles,
+subscriptions or other paid products or services.
+For these copies, you may not require a payment, donation or other
+consideration to obtain a copy, an update, a feature or a download link.
+
+Other commercial uses require separate written permission from the
+copyright holder.
+Voluntary donations that confer no access, features, priority or services
+are permitted.
+
+5. Redistribution
+
+Include this license with every distributed copy. For versions under
+section 3, the credit or link specified there satisfies the attribution
+requirement. Keep the original copyright notice in all other copies.
+Preserve applicable third-party notices and license texts. Clearly identify
+your modifications and their authors. You may license your own additions
+separately, but you may not grant broader rights to the covered code or
+represent a modified version as an official release.
+
+6. Other rights and termination
+
+The copyright holder may grant separate licenses. This license does not
+limit rights granted by applicable law or give permission to use a name or
+mark to imply endorsement. If you breach these terms, your rights under
+this license end. Copies already received by others remain licensed to them
+as long as they comply with these terms.
+
+7. Disclaimer
+
+To the extent permitted by law, the software is provided as is, without
+warranties of any kind, express or implied. The copyright holder is not
+liable for loss or damage arising from use or distribution of the software.
+Nothing in this license excludes liability or consumer rights that cannot
+lawfully be excluded.

@@ -30,6 +30,7 @@ The first-run wizard fetches these separately from their authors' GitHub release
 Pinned versions are in [requirements.txt](requirements.txt). The build copies the Python license, wheel metadata and available license files to Licenses.
 
 - [CPython](https://www.python.org/downloads/release/python-31410/) · PSF and bundled components.
+- [OpenSSL 3.5.9](https://github.com/openssl/openssl/tree/openssl-3.5.9) · Apache-2.0. The Python runtime includes OpenSSL and libffi. See the accompanying license texts.
 - Microsoft Visual C++ runtime DLLs are supplied by the Python and Qt distributions.
 - [Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html) · PySide6 Essentials, Addons, WebEngine and Shiboken6. [Qt WebEngine and Chromium](https://doc.qt.io/qt-6/qtwebengine-licensing.html) have additional third-party obligations. The application uses replaceable dynamic libraries. See [runtime notices and source links](licenses/README.md).
 - [PyInstaller](https://pyinstaller.org/en/stable/license.html) · GPL with bootloader exception, and [hooks](https://github.com/pyinstaller/pyinstaller-hooks-contrib). Build tools only.

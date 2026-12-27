@@ -70,6 +70,10 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 
 The build produces a single Lethargia-Setup.exe. The output directory also holds intermediate files. Stable releases use tags such as `v0.1.0` and the exact asset name `Lethargia-Setup.exe`.
 
-## Credits
+## License and credits
+
+The [Lethargia License 1.0](LICENSE) covers the original code. You may use, modify and share it free of charge for noncommercial purposes. Commercial distribution is allowed only for substantially reworked versions that credit leftbygod as the original author or link to this project. Original copies and minor modifications may only be shared free of charge for noncommercial purposes. Third-party components retain their own licenses.
+
+Open **About and credits** from the sidebar for the author's profile, source code, releases, issue tracker and component credits.
 
 See the [third-party notices](THIRD_PARTY_NOTICES.md) for asset credits, component licenses and service links. See the [changelog](CHANGELOG.md) for version history.
