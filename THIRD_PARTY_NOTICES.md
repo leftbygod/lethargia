@@ -6,6 +6,7 @@ Lethargia is an independent project by [leftbygod](https://github.com/leftbygod)
 
 - Google Material Design Icons, Rounded, Apache-2.0. Original PNGs from [Google](https://github.com/google/material-design-icons), tinted at runtime. [Apache 2.0](flat/Material.txt) · [Asset sources](flat/Credits.txt).
 - Nunito, The Nunito Project Authors, SIL Open Font License 1.1. [Font](https://github.com/google/fonts/tree/main/ofl/nunito) · [OFL](flat/OFL.txt).
+- The README wordmark uses outlines from Great Vibes, copyright 2015 The Great Vibes Pro Project Authors. [Font and license](https://github.com/google/fonts/tree/main/ofl/greatvibes) · [SIL Open Font License 1.1](https://openfontlicense.org/).
 - Banana, U+1F34C, Twemoji contributors, [graphics](https://github.com/jdecked/twemoji/blob/main/assets/72x72/1f34c.png), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The PNG is unchanged. The application tints it for display. [License](flat/Twemoji.txt).
 - The Lethargia portrait and application icon were created for the project using a visual reference from Wuthering Waves. The game and its characters belong to their respective rights holders.
 

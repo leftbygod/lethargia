@@ -18,3 +18,7 @@
 !/flat/*.png
 !/flat/Nunito.ttf
 !/rounded.ico
+!/docs/
+!/docs/icon.png
+!/docs/wordmark.svg
+!/docs/wordmark-dark.svg

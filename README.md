@@ -1,8 +1,13 @@
 <p align="center">
-  <img src="flat/portrait.png" alt="Lethargia" width="104">
+  <img src="docs/icon.png" alt="" width="160">
 </p>
 
-<h1 align="center">Lethargia</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg">
+    <img src="docs/wordmark.svg" alt="Lethargia" width="276">
+  </picture>
+</h1>
 
 <p align="center">
   A Windows mod manager for <strong>Wuthering Waves</strong> and <strong>Silver Palace</strong><br>
