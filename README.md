@@ -10,7 +10,7 @@
 </h1>
 
 <p align="center">
-  An all-in-one Windows mod hub for <strong>Wuthering Waves</strong> and <strong>Silver Palace</strong><br>
+  An all-in-one Мod Hub for <strong>Wuthering Waves</strong> and <strong>Silver Palace</strong><br>
   Created by <a href="https://github.com/leftbygod">leftbygod</a> · English and Russian
 </p>
 
@@ -20,7 +20,7 @@ Manage character libraries, switch between mod presets, edit supported hotkeys a
 
 ## Getting started
 
-1. Download **Lethargia-Setup.exe** from [GitHub Releases](https://github.com/leftbygod/lethargia/releases) when a release is available. Choose an empty or new folder with write access. Lethargia starts automatically.
+1. Download **Lethargia-Setup.exe** from [GitHub Releases](https://github.com/leftbygod/lethargia/releases). Choose an empty or new folder with write access. Lethargia starts automatically.
 2. Select the components you want in the first-run wizard. Lethargia downloads them from their authors. Game folders are optional at this stage.
 3. Choose a game, open **Library** and select **Add** to import a mod. You can also browse GameBanana or choose an existing library in **Settings**.
 4. Select **Play** after the game folder and loader are configured. To change the interface language, select **Russian** in Settings and restart.
