@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.1.0
+
+First version of Lethargia for Windows x64.
+
+- Single-file installer and a first-run wizard for XXMI, WWMI, Aurora and WuWa Mod Fixer.
+- Separate mod libraries for Wuthering Waves and Silver Palace, with presets, favorites, conflict indicators and backups.
+- Mod imports, source links, GameBanana browsing and bookmarks.
+- Generated model previews, custom covers, supported hotkey editing and interactive WuWa panels.
+- Tray controls and a resizable map overlay with progress backups for both games.
+- English and Russian interfaces, component updates and verified downloads for stable app updates.

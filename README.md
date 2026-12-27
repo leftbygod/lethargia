@@ -1,1 +1,70 @@
-# lethargia
+<p align="center">
+  <img src="flat/portrait.png" alt="Lethargia" width="104">
+</p>
+
+<h1 align="center">Lethargia</h1>
+
+<p align="center">
+  A Windows mod manager for <strong>Wuthering Waves</strong> and <strong>Silver Palace</strong><br>
+  Created by <a href="https://github.com/leftbygod">leftbygod</a> · English and Russian
+</p>
+
+Manage character libraries, switch between mod presets, edit supported hotkeys and keep an interactive map open over the game. Lethargia runs in the system tray and uses separate libraries for each game.
+
+## Getting started
+
+1. Download **Lethargia-Setup.exe** from [GitHub Releases](https://github.com/leftbygod/lethargia/releases) when a release is available. Choose an empty or new folder with write access. Lethargia starts automatically.
+2. Select the components you want in the first-run wizard. Lethargia downloads them from their authors. Game folders are optional at this stage.
+3. Choose a game, open **Library** and select **Add** to import a mod. You can also browse GameBanana or choose an existing library in **Settings**.
+4. Select **Play** after the game folder and loader are configured. To change the interface language, select **Russian** in Settings and restart.
+
+| Game | Loader | Default library |
+| --- | --- | --- |
+| Wuthering Waves | XXMI with WWMI, optional WuWa Mod Fixer | `Mods/WuWa` |
+| Silver Palace | Aurora | `Mods/SilverPalace` |
+
+For Silver Palace, Lethargia connects the library through an `AuroraMods` folder link in the game directory. Windows may ask for permission. If the link already points to another library, select that library in Settings before connecting the game.
+
+## Library and previews
+
+- Import ZIP, 7z, RAR and supported PAK files. Group mods by character, save presets and keep source links with each mod.
+- Use the author's cover, choose a local image or view a generated preview. Previews depend on the geometry and textures included in the mod. Some models may show missing parts or approximate colors.
+- Review conflicting enabled mods and restore backed-up removals through **Settings → Removed mods**.
+- For supported WuWa mods, create an interactive panel from the mod card. In-game bindings depend on the mod and its loader.
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| **Alt + Shift + M** | Toggle the quick mod panel |
+| **Alt + Shift + K** | Toggle the map for the active game |
+| **Ctrl + Alt + F8** | Toggle a generated WuWa mod panel in-game |
+| **Alt + left click** | Use a button on that panel |
+
+Keep Lethargia running in the tray. Use windowed or borderless mode for overlays. Drag the map by its title bar and resize it from any edge or corner. The overlay shares the Map tab's browser session and progress.
+
+WuWaBase progress codes are saved locally. Silver Palace Interactive Map supports JSON import and export, with optional autosave in `Exports`.
+
+## Local data and updates
+
+Settings, browser sessions, downloads and backups are kept in the installation folder by default. Exit through the tray before switching builds. The app checks stable public GitHub releases and asks before restarting to install an update. Loader and fixer updates have their own settings.
+
+## Build
+
+Windows x64, CPython 3.14.10, .NET Framework 4.8 with its C# compiler. Use a fresh checkout, a virtual environment and a new output directory outside the checkout.
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements.txt
+.\.venv\Scripts\python.exe build.py ..\build-010
+New-Item -ItemType Directory -Force ./Engines
+Copy-Item ../build-010/Lethargia/Engines/ModelCover.exe ./Engines/
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+The build produces a single Lethargia-Setup.exe. The output directory also holds intermediate files. Stable releases use tags such as `v0.1.0` and the exact asset name `Lethargia-Setup.exe`.
+
+## Credits
+
+See the [third-party notices](THIRD_PARTY_NOTICES.md) for asset credits, component licenses and service links. See the [changelog](CHANGELOG.md) for version history.

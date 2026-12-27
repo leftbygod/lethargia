@@ -1,0 +1,103 @@
+"""Install and render an original two-material test mesh in a disposable library."""
+import struct
+import tempfile
+import unittest
+import zipfile
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtGui import QImage
+import importer, library, modelcover
+
+
+def dds(rgb565):
+    head = bytearray(148)
+    head[:4] = b'DDS '
+    head[84:88] = b'DX10'
+    struct.pack_into('<II', head, 12, 256, 256)
+    struct.pack_into('<I', head, 128, 72)
+    return head + struct.pack('<HHI', rgb565, 0, 0) * (64 * 64)
+
+
+def pack(path, variant, outside=False):
+    root = 'repo/v2/新しい 衣装/'
+    cfg = root + 'settings/' if variant else root
+    files = (['Data/a.bin', 'Indices/tri.ib', 'other/tex.vb',
+              'silk/paint.dds', 'satin/paint.dds'] if variant else
+             ['Meshes/Position.buf', 'Meshes/Index.buf', 'Meshes/TexCoord.buf',
+              'Textures/One.dds', 'Textures/Two.dds'])
+    coords = [(x,0,z) for a,b in [(-30,-1),(1,30)]
+              for x,z in [(a,0),(b,0),(b,115),(a,115)]]
+    ids = [0,1,2,0,2,3,4,5,6,4,6,7]
+    fmt = 'H' if variant else 'I'
+    payloads = [b''.join(struct.pack('<fff', *point) for point in coords),
+                struct.pack('<12'+fmt,*ids), struct.pack('<ee12x',.5,.5)*8,
+                dds(0xcba5), dds(0x3498)]
+    with zipfile.ZipFile(path, 'w') as archive:
+        resources = ''
+        for key, name, data in zip(['xyz','tri','uv','a','b'],files,payloads):
+            archive.writestr(root+name, data)
+            rel = '../'+name if variant else name
+            resources += '[Resource'+key+']\n'
+            if key=='tri':
+                resources += 'format = DXGI_FORMAT_R'+('16' if variant else '32')+'_UINT\n'
+            resources += 'filename = "'+rel+'" ; test\n'
+        if outside:
+            resources += '[ResourceBad]\nfilename = ../../../../../../out.buf\n'
+        commands = '[CommandListBind]\nvb0 = ResourceXYZ\nib = ResourceTri\nvb2 = ResourceUV\n'
+        commands += '[TextureOverrideComponent0]\nps-t3 = ref ResourceA\ndrawindexed = 6, 0, 0\n'
+        commands += '[TextureOverrideComponent1]\nps-t3 = ref ResourceB\ndrawindexed = 6, 6, 0\n'
+        if variant:
+            archive.writestr(cfg+'references.ini',resources)
+            resources = ''
+        archive.writestr(cfg+'starter.ini',commands+resources)
+
+
+class LayoutTests(unittest.TestCase):
+    def test_texture_variant_order(self):
+        body = """[textureoverridecostume]
+if $variant == 1
+this = resourcefirst
+else
+this = ref resourcesecond
+endif"""
+        chosen = set()
+        modelcover.batches(body, {'variant':0}, active_refs=chosen)
+        self.assertEqual(chosen, {'resourcesecond'})
+        self.assertEqual(modelcover.material_hint(Path('01.dds'), ['resourcetexturecomponents-3_t_a0123456']), 'components-3 t=a0123456')
+
+    def test_internal_only(self):
+        index = {Path('a.buf'): 'inside'}
+        self.assertEqual(modelcover.asset_lookup(index,Path('meta'),'../a.buf'),'inside')
+        for value in ('../../a.buf',r'C:\a.buf',r'\\server\share\a.buf','a.buf:stream'):
+            self.assertIsNone(modelcover.asset_lookup(index,Path('meta'),value))
+
+    def test_install_variants(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            home = Path(tmp).resolve()
+            wu = home/'mods'
+            wu.mkdir()
+            for module in (importer,library,modelcover):
+                stack.enter_context(patch.multiple(module, BASE=home, WU=wu))
+            renders=[]
+            for variant in (False,True):
+                archive=home/'export.zip'
+                pack(archive,variant)
+                mod=importer.install(archive,wu,'my test '+str(variant),0)
+                self.assertIn(mod,[p for name,d,mods in library.scan() for p in mods])
+                color=modelcover.build(mod,True)
+                gray=modelcover.build(mod)
+                self.assertTrue(color and gray)
+                self.assertEqual(color,modelcover.build(mod,True))
+                renders.append((color.read_bytes(),gray.read_bytes()))
+                img=QImage(str(color))
+                self.assertGreater(img.pixelColor(300,1000).blue(),img.pixelColor(300,1000).red())
+                self.assertGreater(img.pixelColor(950,1000).red(),img.pixelColor(950,1000).blue())
+            self.assertEqual(renders[0],renders[1])
+            pack(archive,True,True)
+            with self.assertRaises(ValueError):
+                importer.install(archive,wu,'outside',0)
+
+
+if __name__=='__main__':
+    unittest.main()
