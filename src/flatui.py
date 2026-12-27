@@ -138,9 +138,10 @@ class Tick(QCheckBox):
   p.setPen(QColor('#e4e4e8'));p.drawText(self.rect().adjusted(28,0,0,0),Qt.AlignLeft|Qt.AlignVCenter|Qt.TextSingleLine,self.text());p.end()
  def hitButton(self,p):return self.rect().contains(p)
 class ReleaseUI:
- def scan_releases(self,manual=False):
+ def scan_releases(self,manual=False,dialog=None):
   import releases,hub_update
   if self.updating or self.checking:return
+  self.update_dialog=dialog
   self.checking=True;self.hint.setText(tr_msg('Проверка обновлений…'))
   def check_all():
    changes,errors=releases.check()
@@ -151,19 +152,25 @@ class ReleaseUI:
   self.scanjob=WorkLocal(check_all);self.scanjob.done.connect(self.checked);self.manual=manual;self.scanjob.start()
  def checked(self,result):
   self.checking=False;self.hint.clear()
-  if isinstance(result,Exception):self.hint.setText(tr_msg('Ошибка проверки'));self.hint.setToolTip(str(result));return
+  parent=QApplication.activeModalWidget() or self
+  dialog=self.update_dialog
+  self.update_dialog=None
+  if isinstance(result,Exception):
+   self.hint.setText(tr_msg('Ошибка проверки'));self.hint.setToolTip(str(result))
+   if self.manual:alarm(parent,result)
+   return
   changes,errors,app=result
   if app:
    import hub_update
-   hub_update.offer(self,app)
+   hub_update.offer(self,app,dialog)
    if self.checking or self.manual:return
   if errors:self.hint.setText(tr_msg('Проверены не все обновления'));self.hint.setToolTip('\n'.join(errors))
   if not changes:
-   if self.manual and not app:QMessageBox.information(self,tr_msg('Обновления'),'\n'.join(errors) or tr_msg('Все компоненты обновлены.'))
+   if self.manual and not app:QMessageBox.information(parent,tr_msg('Обновления'),'\n'.join(errors) or tr_msg('Все компоненты обновлены.'))
    return
   summary='\n'.join(('XXMI Launcher' if n=='XXMI' else n)+'    '+v+'  →  '+nv for n,v,nv,a in changes)
   if self.manual or not self.prefs.get('autoInstall',False):
-   if QMessageBox.question(self,tr_msg('Обновления'),tr_msg('Обновить компоненты?\n\n')+summary)!=QMessageBox.Yes:return
+   if QMessageBox.question(parent,tr_msg('Обновления'),tr_msg('Обновить компоненты?\n\n')+summary)!=QMessageBox.Yes:return
   elif running(0) or running(1) or self.jobs_busy() or self.validating() or self.worker and self.worker.isRunning() or QApplication.activeModalWidget():
    self.hint.setText(tr_msg('Обновления отложены до следующего запуска'));return
   import releases

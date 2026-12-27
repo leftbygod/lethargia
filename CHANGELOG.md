@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Check for updates from Settings without saving pending edits or closing the dialog.
+- Updated the Lethargia License to require both author credit and a visible project link for commercial distribution of substantially reworked versions.
+
 ## 0.1.0
 
 First version of Lethargia for Windows x64.

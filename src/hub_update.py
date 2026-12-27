@@ -97,35 +97,45 @@ def busy(window):
             or running(0) or running(1) or not window.games.isEnabled())
 
 
-def offer(window, update):
+def offer(window, update, dialog=None):
     from PySide6.QtWidgets import QMessageBox, QApplication
     from language import EN
     from flatui import WorkLocal
 
     target = update[0]
-    if busy(window) or QApplication.activeModalWidget() or not window.isVisible():
+
+    def blocked():
+        active = QApplication.activeModalWidget()
+        return busy(window) or (active is not None and active is not dialog)
+
+    if blocked() or not window.isVisible():
         window.hint.setText("Update postponed" if EN else "Обновление отложено")
+        if dialog is not None and QApplication.activeModalWidget() is dialog:
+            QMessageBox.information(dialog, f"Lethargia {target}", window.hint.text())
         return
     title = f"Lethargia {target}"
     message = ("Download and install the new version? Lethargia will restart."
                if EN else "Скачать и установить новую версию? Lethargia перезапустится.")
     automatic = not window.manual and window.prefs.get('autoInstall', False)
-    if not automatic and QMessageBox.question(window, title, message) != QMessageBox.Yes:
+    parent = QApplication.activeModalWidget() or window
+    if not automatic and QMessageBox.question(parent, title, message) != QMessageBox.Yes:
         return
 
     def finished(path):
         window.checking = False
         window.hint.clear()
         if isinstance(path, Exception):
-            QMessageBox.warning(window, title, str(path))
-        elif busy(window) or QApplication.activeModalWidget():
+            QMessageBox.warning(QApplication.activeModalWidget() or window, title, str(path))
+        elif blocked():
             window.hint.setText("Update postponed" if EN else "Обновление отложено")
         else:
             try:
                 launch(path, target)
+                if dialog is not None and QApplication.activeModalWidget() is dialog:
+                    dialog.reject()
                 window.quitTray()
             except Exception as error:
-                QMessageBox.warning(window, title, str(error))
+                QMessageBox.warning(QApplication.activeModalWidget() or window, title, str(error))
 
     window.checking = True
     window.hint.setText(("Downloading " if EN else "Скачивание ") + title)

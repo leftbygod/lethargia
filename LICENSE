@@ -33,8 +33,8 @@ repackaging, recompiling, minor fixes or bundling with other products do
 not qualify on their own or in combination.
 
 For each commercial distribution, clearly credit leftbygod as the original
-author of Lethargia or provide a visible link to the original project at
-https://github.com/leftbygod/lethargia. Show this credit or link on the
+author of Lethargia and provide a visible link to the original project at
+https://github.com/leftbygod/lethargia. Show both the credit and the link on the
 distribution page or in the accompanying materials. Section 5 also applies.
 
 4. Original copies and minor modifications
@@ -55,7 +55,7 @@ are permitted.
 5. Redistribution
 
 Include this license with every distributed copy. For versions under
-section 3, the credit or link specified there satisfies the attribution
+section 3, the credit and link specified there satisfy the attribution
 requirement. Keep the original copyright notice in all other copies.
 Preserve applicable third-party notices and license texts. Clearly identify
 your modifications and their authors. You may license your own additions
