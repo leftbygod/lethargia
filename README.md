@@ -10,9 +10,11 @@
 </h1>
 
 <p align="center">
-  A Windows mod manager for <strong>Wuthering Waves</strong> and <strong>Silver Palace</strong><br>
+  An all-in-one Windows mod hub for <strong>Wuthering Waves</strong> and <strong>Silver Palace</strong><br>
   Created by <a href="https://github.com/leftbygod">leftbygod</a> · English and Russian
 </p>
+
+Install mod loaders, add your mods and launch the game from Lethargia. The first-run wizard sets up XXMI with WWMI for Wuthering Waves or Aurora for Silver Palace.
 
 Manage character libraries, switch between mod presets, edit supported hotkeys and keep an interactive map open over the game. Lethargia runs in the system tray and uses separate libraries for each game.
 
