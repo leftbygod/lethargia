@@ -4,6 +4,7 @@ import hashlib,struct
 from PySide6.QtCore import Qt
 RENDERER=BASE/'Engines/ModelCover.exe'
 VERSION='model-HD4'
+COLOR_VERSION='color12'
 
 def enabled(cond,values):
  cond=cond.strip()
@@ -39,11 +40,24 @@ def derived_values(s,vals):
   if all(k in out for k in re.findall(r'\$(\w+)',expr)):out[m[1]]=int(enabled(expr,out))
  return out
 
+FILTER_ROLE=re.compile(r'filter(?:_c\d+)?_([dlmn])(?:_|$)')
+
+def srgb_filters(s):
+ # The fixer names diffuse bindings explicitly or identifies the original
+ # texture by its sRGB format. The replacement DDS may itself be linear.
+ filters=set()
+ for section in re.finditer(r'(?m)^[ \t]*\[(filter[^\]\s;]*)\][^\n]*\n([\s\S]*?)(?=^[ \t]*\[|\Z)',s):
+  name,body=section.groups()
+  if not FILTER_ROLE.match(name) and re.search(r'(?m)^[ \t]*match_format\s*=\s*\w+_srgb\b',body):
+   filters.add(name)
+ return filters
+
 def batches(s,vals,slots=None,active_refs=None):
  # A shader-specific pass can use its own index buffer. Prefer the
  # explicit base-buffer fallback, without running any mod commands.
  s=re.sub(r'(?im)^[ \t]*if [^\n;]*->format[^\n]*\s+run\s*=\s*commandlist[\w\\]+\s+else\s+(?=drawindexed\s*=)', 'if $hub_skip_shader_pass\nelse\n',s)
  vals=derived_values(s,dict(vals,hub_skip_shader_pass=0))
+ filters=srgb_filters(s) if slots is not None and 'ps-t[' in s else set()
  stack=[];out=[];comp=None;bindings={}
  for raw in s.splitlines():
   line=raw.partition(';')[0].strip()
@@ -64,6 +78,15 @@ def batches(s,vals,slots=None,active_refs=None):
    bind=re.match(r'resource\\rabbitfx\\diffuse\s*=\s*(?:ref\s+)?(\S+)',line)
    if bind:bindings['diffuse']=bind[1]
   elif slots is not None and line.startswith('ps-t') and all(x[0] for x in stack):
+   filtered=re.match(r'ps-t\[\s*(filter[^\]\s;]*)\s*\]\s*=\s*(?:ref\s+)?(\S+)',line)
+   if filtered:
+    name,resource=filtered.groups()
+    role=FILTER_ROLE.match(name)
+    if role and role[1]=='d':
+     bindings['diffuse']=resource
+    elif name in filters:
+     bindings[name]=resource
+    continue
    bind=re.match(r'ps-t([0-39])\s*=\s*(?:ref\s+)?(\S+)',line)
    if bind:
     bindings[bind[1]]=bind[2]
@@ -140,13 +163,19 @@ class MeshFiles:
   return folder
 
 def mesh_options(p,docs,files):
- table=[];shared={};ambiguous=set()
+ table=[];shared={};ambiguous=set();mesh_folders={}
  for ini,s in docs:
   rel=ini.parent.relative_to(p)
   entries=resources(s,files,rel)
+  namespace=re.search(r'(?m)^[ \t]*namespace\s*=\s*([^\s;]+)',s)
   for k,v in entries.items():
-   if k in shared and shared[k][0]!=v[0]:ambiguous.add(k)
-   shared[k]=v
+   keys=[k]
+   if namespace and '\\' not in k:
+    keys.append('resource\\'+namespace[1].strip('\\')+'\\'+k[len('resource'):])
+    if 'drawindexed' in s:mesh_folders[keys[-1]]=rel
+   for key in keys:
+    if key in shared and shared[key][0]!=v[0]:ambiguous.add(key)
+    shared[key]=v
   table.append((rel,s,entries))
  for k in ambiguous:shared.pop(k)
  loose={f for rel,s,defs in table if 'drawindexed' not in s for f,_ in defs.values()
@@ -159,8 +188,9 @@ def mesh_options(p,docs,files):
    if item and item[0].suffix.lower()!='.dds':bound.setdefault(slot,item)
   # If resource declarations and draw commands are in separate includes,
   # accept only unambiguous declarations inside the current mod.
-  for key in re.findall(r'(?m)^[ \t]*(?:ps-t\d+|this|resource\\rabbitfx\\diffuse)[ \t]*=[ \t]*(?:ref[ \t]+)?(resource[^\s;]+)',s):
-   if key in shared:entries.setdefault(key,shared[key])
+  for key in re.findall(r'(?m)^[ \t]*(?:ps-t(?:\d+|\[\s*filter[^\]\s;]*\s*\])|this|resource\\rabbitfx\\diffuse)[ \t]*=[ \t]*(?:ref[ \t]+)?(resource[^\s;]+)',s):
+   # A shared shader pass may also bind textures for another mesh.
+   if key in shared and mesh_folders.get(key,rel)==rel:entries.setdefault(key,shared[key])
   refs={k:v[0] for k,v in entries.items() if v[0].suffix.lower()=='.dds'}
   candidates=[]
   def role(slot,default):
@@ -282,7 +312,7 @@ def build(p,color=False):
  if not p.is_dir():return
  safe(p,WU)
  root=BASE/'covers/models'
- identity=hashlib.sha256((str(p.parent/clean(p))+VERSION+'-layout3'+str(color)).encode()).hexdigest()
+ identity=hashlib.sha256((str(p.parent/clean(p))+VERSION+'-layout3'+(COLOR_VERSION if color else 'False')).encode()).hexdigest()
  record=root/(identity+'.json')
  stamp=preview_stamp(p,color)
  try:
@@ -331,7 +361,7 @@ def build_wuwa(p,color):
    for file in [d/'TexCoord.buf',*texture_files(d,p)]:
     if file and file.is_file() and file.resolve()==file:files.append((str(file.relative_to(p)).lower(),file.stat().st_mtime_ns,file.stat().st_size))
   if not files:return
-  key=hashlib.sha256((key+'color8'+repr(sorted(files))).encode()).hexdigest()+'-color'
+  key=hashlib.sha256((key+COLOR_VERSION+repr(sorted(files))).encode()).hexdigest()+'-color'
  root=BASE/'covers/models';root.mkdir(parents=True,exist_ok=True)
  dest=root/(key+'.png')
  if dest.is_file():return dest
@@ -845,7 +875,8 @@ def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=()):
  for m in re.finditer(r'(?m)^\s*\[textureoverridecomponent(\d+)\]([^\[]*)',s):
   names={refs.get(x) for x in re.findall(r'(?m)^\s*ps-t3\s*=\s*(?:ref\s+)?(resource[\w.-]+)',m[2])}
   section_maps.setdefault(m[1],set()).update(names-{None})
- explicit={refs.get(bindings.get('diffuse')) for _,bindings in slots.values()}
+ explicit={refs.get(name) for _,bindings in slots.values() for slot,name in bindings.items()
+           if slot=='diffuse' or slot.startswith('filter')}
  used={refs.get(k) for _,bindings in slots.values() for k in bindings.values()}
  for names in section_maps.values():used.update(names)
  paths={};alternate={};fallback={};unlabelled=[];aliases={};body_maps=[]
@@ -999,12 +1030,20 @@ def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=()):
  count=total=0
  # Prioritise the face and eyes before the bounded material budget fills
  # on heavily accessorised outfits. Keep triangle order in the final stream.
+ # A component can bind several sRGB textures, including small detail maps.
+ # Try the largest first, after any explicitly named diffuse map.
+ def filter_size(resource):
+  width,height,_=records.get(refs.get(resource),(0,0,0))
+  return width*height
  ordered=body.splitlines()
  cmds={}
  for command in sorted(ordered,key=lambda c:roles.get(slots[c][0]) not in ('face','eye')):
   num=int(command.split()[1]);total+=num
   comp,bindings=slots[command];path=None
-  for slot in ('diffuse','3','9','1','0','2'):
+  filtered=[slot for slot in bindings if slot.startswith('filter')]
+  filtered.reverse()
+  filtered.sort(key=lambda slot:filter_size(bindings[slot]),reverse=True)
+  for slot in ['diffuse',*filtered,'3','9','1','0','2']:
    f=paths.get(refs.get(bindings.get(slot)))
    if f and classify(f)[0]!='invalid' and not (classify(f)[0]=='iris' and roles.get(comp) in ('0','1','face')):
     path=f;break

@@ -11,7 +11,7 @@ import struct
 
 ROOT = Path(__file__).resolve().parent
 CSC = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 
 def compile_cs(source, target, refs, *options):

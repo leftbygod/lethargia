@@ -19,7 +19,7 @@ def dds(rgb565):
     return head + struct.pack('<HHI', rgb565, 0, 0) * (64 * 64)
 
 
-def pack(path, variant, outside=False):
+def pack(path, variant, outside=False, filtered=False):
     root = 'repo/v2/新しい 衣装/'
     cfg = root + 'settings/' if variant else root
     files = (['Data/a.bin', 'Indices/tri.ib', 'other/tex.vb',
@@ -47,6 +47,24 @@ def pack(path, variant, outside=False):
         commands = '[CommandListBind]\nvb0 = ResourceXYZ\nib = ResourceTri\nvb2 = ResourceUV\n'
         commands += '[TextureOverrideComponent0]\nps-t3 = ref ResourceA\ndrawindexed = 6, 0, 0\n'
         commands += '[TextureOverrideComponent1]\nps-t3 = ref ResourceB\ndrawindexed = 6, 6, 0\n'
+        if filtered:
+            resources = 'namespace = Mods\\Test\n'+resources
+            commands = '[Constants]\nglobal $style = 0\n'+commands
+            commands = commands.replace('ps-t3 = ref ResourceA', '''if $style == 1
+ps-t[Filter_C0_D_12345678] = ref ResourceB
+else
+ps-t[Filter_C0_D_12345678] = ref ResourceA
+endif
+ps-t[Filter_C0_N_12345679] = ref ResourceB''')
+            commands = commands.replace('ps-t3 = ref ResourceB', '''ps-t[FilterTextureComponents-1_t_12345678\\Part] = ref Resource\\Mods\\Test\\B
+ps-t[FilterTexture3] = ref ResourceA''')
+            commands += '''[FilterTextureComponents-1_t_12345678\\Part]
+match_format = BC1_UNORM_SRGB
+match_dhash = 1234567890123456
+[FilterTexture3]
+match_format = BC1_UNORM
+match_dhash = 1234567890123457
+'''
         if variant:
             archive.writestr(cfg+'references.ini',resources)
             resources = ''
@@ -80,10 +98,10 @@ endif"""
             for module in (importer,library,modelcover):
                 stack.enter_context(patch.multiple(module, BASE=home, WU=wu))
             renders=[]
-            for variant in (False,True):
+            for variant, filtered in [(False,False),(True,False),(True,True)]:
                 archive=home/'export.zip'
-                pack(archive,variant)
-                mod=importer.install(archive,wu,'my test '+str(variant),0)
+                pack(archive,variant,filtered=filtered)
+                mod=importer.install(archive,wu,'my test '+str(len(renders)),0)
                 self.assertIn(mod,[p for name,d,mods in library.scan() for p in mods])
                 color=modelcover.build(mod,True)
                 gray=modelcover.build(mod)
@@ -94,6 +112,7 @@ endif"""
                 self.assertGreater(img.pixelColor(300,1000).blue(),img.pixelColor(300,1000).red())
                 self.assertGreater(img.pixelColor(950,1000).red(),img.pixelColor(950,1000).blue())
             self.assertEqual(renders[0],renders[1])
+            self.assertEqual(renders[0],renders[2])
             pack(archive,True,True)
             with self.assertRaises(ValueError):
                 importer.install(archive,wu,'outside',0)

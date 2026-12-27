@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Fixed WuWa color previews for mods updated by WuWa Mod Fixer. Lethargia now reads dHash texture bindings and resolves namespaced resources in separate INI files.
+
 ## 0.1.1
 
 - Check for updates from Settings without saving pending edits or closing the dialog.
