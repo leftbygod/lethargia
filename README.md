@@ -79,6 +79,8 @@ The build produces a single Lethargia-Setup.exe. The output directory also holds
 
 The [Lethargia License 1.0](LICENSE) covers the original code. You may use, modify and share it free of charge for noncommercial purposes. Commercial distribution is allowed only for substantially reworked versions that credit leftbygod as the original author and provide a visible link to https://github.com/leftbygod/lethargia. Original copies and minor modifications may only be shared free of charge for noncommercial purposes. Third-party components retain their own licenses.
 
+Lethargia was designed, directed, tested and refined by leftbygod with the assistance of OpenAI's ChatGPT (https://chatgpt.com/) and Codex (https://openai.com/codex/) for programming, debugging, documentation and visual materials.
+
 Open **About and credits** from the sidebar for the author's profile, source code, releases, issue tracker and component credits.
 
 See the [third-party notices](THIRD_PARTY_NOTICES.md) for asset credits, component licenses and service links. See the [changelog](CHANGELOG.md) for version history.
