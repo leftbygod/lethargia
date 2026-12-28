@@ -4,6 +4,7 @@ path=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve()
 if path.parent.name=='src':path=path.parents[1]/'user.json'
 EN=not path.exists() or json.loads(path.read_text('utf8')).get('language')!='ru'
 MESSAGES={
+ "пакетов PAK или конфигураций SPF": "PAK packages or SPF configurations",
  "Закрой панель и нажми F10 в игре": "Close this panel and press F10 in game",
  "Меняй пакеты при закрытой игре": "Close the game before switching packages",
  "Библиотека": "Library",

@@ -45,11 +45,12 @@ def apply_profile(data,game):
   want=k in chosen
   if want:paths.append(p)
   if not game:groups.setdefault(p.parent,[]).extend([p] if want else [])
-  if want==active(p):continue
-  name=(p.name[:-9] if want else p.name+'.disabled') if game else (clean(p) if want else 'DISABLED_'+p.name)
-  dst=p.with_name(name)
-  if dst.parent!=p.parent or os.path.lexists(dst):raise ValueError(tr_msg('Занято имя ')+name)
-  moves.append((p,dst))
+  changes=silver_moves(p,want) if game else []
+  if not game and want!=active(p):changes.append((p,p.with_name(clean(p) if want else 'DISABLED_'+p.name)))
+  for src,dst in changes:
+   safe(src,root)
+   if dst.parent!=src.parent or os.path.lexists(dst):raise ValueError(tr_msg('Занято имя ')+dst.name)
+   moves.append((src,dst))
  for parent,enabled in groups.items():
   if len(enabled)>1:raise ValueError(tr_msg('В группе выбран не один скин. Оставь один вариант.'))
   if enabled and any(q not in enabled and active(q) and not any(q==a for a,b in moves) for q in (p for _,_,p in rows if p.parent==parent)):raise ValueError(tr_msg('В группе включён новый мод. Сначала выключи его.'))

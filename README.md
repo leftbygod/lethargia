@@ -35,7 +35,10 @@ For Silver Palace, Lethargia connects the library through an `AuroraMods` folder
 ## Library and previews
 
 - Import ZIP, 7z, RAR and supported PAK files. Group mods by character, save presets and keep source links with each mod.
+- Open **Downloads** and use its settings to choose what happens after a successful install from that tab. Lethargia keeps the archive by default. You can move it to **Removed mods** for recovery or delete it permanently. This setting applies to both games.
 - Use the author's cover, choose a local image or view a generated preview. Previews depend on the geometry and textures included in the mod. Some models may show missing parts or approximate colors.
+- Cached previews appear while other models are rendering. Lethargia reuses them across updates when the relevant mod files and rendering rules are unchanged.
+- For Silver Palace, mod cards display declared Silver Palace Framework (SPF) v1 hotkeys, toggles and public settings. Lethargia reads the declarations without running mod scripts.
 - Review conflicting enabled mods and restore backed-up removals through **Settings → Removed mods**.
 - For supported WuWa mods, create an interactive panel from the mod card. In-game bindings depend on the mod and its loader.
 

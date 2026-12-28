@@ -1,4 +1,5 @@
 from language import EN,tr_msg
+import spf
 from pathlib import Path as P
 import re, json, os, shutil, time, uuid, subprocess, ctypes, stat, zipfile, tempfile, contextlib, threading
 import psutil
@@ -43,6 +44,9 @@ def dirs(p):
  return sorted([i for i in p.iterdir() if i.is_dir() and not i.name.startswith('.') and not i.lstat().st_file_attributes&1024],key=lambda i:clean(i).lower()) if p.is_dir() else []
 def title(p):
  if p.is_file():
+  if p.is_relative_to(SP):
+   config=spf_config(p)
+   if config and (name:=spf.title(config)):return name
   for ancestor in [p.parent,p.parent.parent]:
    meta=ancestor/'mod.json'
    if ancestor!=SP and ancestor.is_relative_to(SP) and meta.is_file() and meta.stat().st_size<200000 and meta.resolve()==meta:
@@ -76,12 +80,50 @@ def wu_groups():
  return sorted(groups,key=lambda g:g[0].casefold())+loose
 def character_folder(d):
  return d!=WU and d.is_relative_to(WU) and d.is_dir() and ((d/'.lethargia-group').is_file() or any(g==d for _,g,_ in wu_groups()))
+def silver_packages(folder):
+ packages=[];configs=[]
+ for root,dirs_,files in os.walk(folder):
+  d=P(root)
+  dirs_[:]=[name for name in dirs_ if not name.startswith('.') and name.lower()!='_spf' and not (d/name).lstat().st_file_attributes&1024]
+  for name in files:
+   item=d/name
+   if not item.is_file() or item.lstat().st_file_attributes&1024 or item.resolve()!=item:continue
+   if name.lower().endswith(('.pak','.pak.disabled')):packages.append(item)
+   elif spf.manifest(item) and spf.read(item):configs.append(item)
+ attached={spf_config(p,packages) for p in packages} if configs else set()
+ return sorted(packages+[f for f in configs if f not in attached])
+
+def spf_config(p,packages=None):
+ if spf.manifest(p):return p
+ if not p.name.lower().endswith(('.pak','.pak.disabled')):return None
+ base=p.name[:-9] if not active(p) else p.name
+ base=base[:-4]
+ for folder in (p.parent,p.parent.parent):
+  if not folder.is_relative_to(SP):break
+  if folder!=p.parent and not (folder/'.lethargia-mod').is_file():break
+  for name in (base+'.spf','mod'):
+   for suffix in ('.ini','.ini.disabled'):
+    if folder==SP and name=='mod':continue
+    f=folder/(name+suffix)
+    if not f.is_file() or f.resolve()!=f or not spf.read(f):continue
+    if name=='mod':
+     # Only pair a shared declaration when exactly one package owns it.
+     candidates=packages if packages is not None else folder.rglob('*')
+     if sum(q.is_relative_to(folder) and q.name.lower().endswith(('.pak','.pak.disabled')) for q in candidates)!=1:continue
+    return f
+ return None
+
 def scan(game=0):
  if game:
-  mods=[p for p in SP.rglob('*') if p.is_file() and p.name.lower().endswith(('.pak','.pak.disabled')) and p.resolve()==p] if SP.exists() else []
-  groups={d:[] for d in dirs(SP) if (d/'.lethargia-group').is_file() or (not (d/'.lethargia-mod').is_file() and not (d/'mod.json').is_file() and not any(q.is_file() and q.name.lower().endswith(('.pak','.pak.disabled')) for q in d.iterdir()))}
+  mods=silver_packages(SP) if SP.exists() else []
+  groups={}
+  for d in dirs(SP):
+   if d.name.lower()=='_spf':continue
+   explicit=(d/'.lethargia-group').is_file()
+   standalone=(d/'.lethargia-mod').is_file() or (d/'mod.json').is_file() or any(p.parent==d for p in mods)
+   if explicit or not standalone:groups[d]=[]
   other=[]
-  for p in sorted(mods):
+  for p in mods:
    groups.get(SP/p.relative_to(SP).parts[0],other).append(p)
   return [(d.name,d,items) for d,items in groups.items()]+([(tr_msg('Общие'),SP,other)] if other else [])
  return wu_groups()
@@ -178,7 +220,7 @@ def inis(p):
 LABEL={'cuffs':tr_msg('Мех на рукавах'),'ear':tr_msg('Уши'),'cloth':tr_msg('Одежда'),'shoe':tr_msg('Обувь'),'leg':tr_msg('Ноги'),'hand':tr_msg('Руки'),'head':tr_msg('Голова'),'face':tr_msg('Лицо'),'cloak':tr_msg('Плащ'),'neck':tr_msg('Шея'),'haircolor':tr_msg('Цвет волос'),'bracelet':tr_msg('Браслет'),'help':tr_msg('Подсказка'),'shoes':tr_msg('Обувь'),'xiezi':tr_msg('Обувь'),'siwa':tr_msg('Чулки'),'glasses':tr_msg('Очки'),'toushi':tr_msg('Головной убор'),'hair':tr_msg('Волосы'),'hat':tr_msg('Шляпа'),'dress':tr_msg('Платье'),'stockings':tr_msg('Чулки'),'skirt':tr_msg('Юбка'),'mask':tr_msg('Маска'),'qunbai':tr_msg('Подол'),'bozi':tr_msg('Шея'),'jiaohuan':tr_msg('Смена варианта'),'ears':tr_msg('Ушки')}
 
 _SP_KEY=r'(?:(?:ctrl|control|shift|alt)\s*\+\s*){0,3}(?:[/\\;.,\[\]]|[0-9]\s*[-–—]\s*[0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Num(?:pad)?\s*[0-9]|[A-Z0-9]|Tab|Space|Home|End|Insert|Delete|Backspace|Enter|Up|Down|Left|Right|Esc|Mouse[1-5])'
-def silver_keys(p):
+def silver_keys(p, deferred=None):
  keys=[];seen=set()
  base=p.with_suffix('') if p.name.lower().endswith('.disabled') else p
  def add(key,action,source,example,panel=False):
@@ -229,6 +271,12 @@ def silver_keys(p):
   elif isinstance(obj,str):parse(obj,f,True)
  try:
   safe(p,SP)
+  config=spf_config(p)
+  if config:
+   keys.extend(spf.controls(config))
+   settings=SP/'_SPF'/'spf.ini'
+   if settings.is_file() and settings.resolve()==settings:keys.extend(spf.global_keys(settings))
+   if spf.manifest(p):return sorted(keys,key=lambda k:k[0])
   for d in (p.parent,p.parent.parent):
    if d==SP or not d.is_relative_to(SP) or (d/'.lethargia-group').exists():break
    if d!=p.parent and not (d/'.lethargia-mod').is_file():break
@@ -246,24 +294,66 @@ def silver_keys(p):
      if field.lower() in ('hotkeys','keys','keybinds','bindings','controls','shortcuts','toggles'):
       for entry in (obj if isinstance(obj,list) else [obj])[:128]:structured(entry,f)
    if (d/'.lethargia-mod').is_file():break
-  if not any(k[0]==0 for k in keys):
+  if not any(k[0]==0 and not k[4].startswith('SPF ·') for k in keys):
    f=base.with_suffix('.ucas')
    if f.is_file() and f.resolve()==f:
     toc=f.with_suffix('.utoc')
-    custom,found=_silver_input(f,f.stat().st_mtime_ns,toc.stat().st_mtime_ns if toc.is_file() and toc.resolve()==toc else 0)
+    stamp=f.stat().st_mtime_ns
+    tocstamp=toc.stat().st_mtime_ns if toc.is_file() and toc.resolve()==toc else 0
+    custom,found=_cached_input(f,stamp,tocstamp,deferred)
     if custom:binding(f,'Map Button [ None ]')
     else:
      for key,is_menu in found:
       if is_menu:
-       keys[:]=[row for row in keys if row[1]!=key or row[0]==0]
+       keys[:]=[row for row in keys if row[1]!=key or row[0]==0 or row[4].startswith('SPF ·')]
       if not any(row[1]==key for row in keys):
        action=tr_msg('Панель мода') if is_menu else ('Mod key' if EN else 'Клавиша мода')
-       add(key,action,f,'Blueprint / WasInputKeyJustPressed',is_menu)
+       add(key,action,f,'Blueprint / InputKey',is_menu)
  except OSError:pass
  return sorted(keys,key=lambda k:k[0])
 
 from functools import lru_cache
 import struct
+def silver_names(b):
+ # Zen name batch: version marker, hashes, big-endian lengths, string data.
+ pos=b.find(b'\x00\x00\x64\xc1\x00\x00\x00\x00',8,65536)
+ if pos<8:return [],0
+ count,length=struct.unpack_from('<II',b,pos-8)
+ a=pos+8+8*count;start=a+2*count
+ if not 1<=count<=30000 or start+length>len(b):return [],0
+ table=[];cur=start
+ for size, in struct.iter_unpack('>H',b[a:start]):
+  end=cur+(size&32767)*(2 if size&32768 else 1)
+  if end>start+length:return [],0
+  table.append(b[cur:end].decode('ascii','ignore'));cur=end
+ if cur!=start+length:return [],0
+ return table,cur
+
+def input_record(f,stamp,tocstamp):
+ import hashlib
+ key=hashlib.sha256(repr(('input1',str(f),f.stat().st_size,stamp,tocstamp)).encode()).hexdigest()
+ return BASE/'covers/models'/(key+'.keys')
+
+def read_input(record):
+ if record.is_file() and record.stat().st_size<16384:
+  custom,found=json.loads(record.read_text('utf8'))
+  if isinstance(custom,bool) and isinstance(found,list) and all(isinstance(row,list) and len(row)==2 and isinstance(row[0],str) and isinstance(row[1],bool) for row in found):
+   return custom,found
+
+def _cached_input(f,stamp,tocstamp,deferred):
+ record=input_record(f,stamp,tocstamp)
+ try:
+  cached=read_input(record)
+  if cached:return cached
+ except (OSError,ValueError,TypeError):pass
+ if deferred is not None:
+  deferred.append(f)
+  return False,[]
+ result=_silver_input(f,stamp,tocstamp)
+ try:dump(record,result)
+ except OSError:pass
+ return result
+
 @lru_cache(maxsize=256)
 def _silver_input(f,stamp,tocstamp):
  # Only look at uncompressed IoStore export bundles, never texture/bulk chunks.
@@ -274,30 +364,20 @@ def _silver_input(f,stamp,tocstamp):
  def scan_block(b):
   nonlocal custom
   if re.search(rb'Map Button\s*\[\s*None\s*\]',b) or 'Map Button [ None ]'.encode('utf-16le') in b:custom=True
-  if b'WasInputKeyJustPressed' not in b:return
-  # Zen name batch: version marker, hashes, big-endian lengths, string data.
-  marker=b'\x00\x00\x64\xc1\x00\x00\x00\x00'
-  pos=b.find(marker,8,65536)
-  if pos<8:return
-  count,length=struct.unpack_from('<II',b,pos-8)
-  a=pos+8+8*count;start=a+2*count
-  if not 1<=count<=30000 or start+length>len(b):return
-  table=[];cur=start
-  for size, in struct.iter_unpack('>H',b[a:start]):
-   end=cur+(size&32767)*(2 if size&32768 else 1)
-   if end>start+length:return
-   table.append(b[cur:end].decode('ascii','ignore'));cur=end
-  if cur!=start+length:return
+  if b'WasInputKeyJustPressed' not in b and b'IsInputKeyDown' not in b:return
+  table,cur=silver_names(b)
+  if not table:return
   panel=any(re.search(r'(?i)toggle_?(menu|panel|ui)|open_?(menu|panel)|request_?close_?panel',n) for n in table)
+  panel=panel or (b'OnButtonClickedEvent' in b and any(n.lower() in ('panelshown','bpanelopen','wardrobepanel') for n in table))
   local=[]
   # Key struct with a literal FName argument, not every name in the table.
   for m in re.finditer(rb'\x1c....\x2f....\x20\0\0\0\x21(....)\0\0\0\0\x30\x16',b[cur:],re.S):
    index=int.from_bytes(m[1],'little')
-   if index>=count:continue
+   if index>=len(table):continue
    name=table[index]
    key=names.get(name,name if re.fullmatch(r'[A-Z]|F(?:[1-9]|1\d|2[0-4])',name) else '')
    if key and key not in local:local.append(key)
-  panel=panel and (len(local)==1 or (len(local)==2 and b'BooleanOR' in b))
+  panel=panel and (len(local)==1 or (len(local)==2 and (b'BooleanOR' in b or b'IsInputKeyDown' in b)))
   for key in local:
    if (key,panel) not in bindings:bindings.append((key,panel))
  with f.open('rb') as handle:
@@ -308,12 +388,12 @@ def _silver_input(f,stamp,tocstamp):
   h,n,m,width,_,_,block=struct.unpack_from('<7I',d,20)
   off=h+n*22+4*sum(struct.unpack_from('<I',d,j)[0] for j in (84,96))
   if not block or width!=12 or off+m*width>len(d) or n>100000 or d[80]&2:return False,[]
-  budget=32*1024**2
+  budget=64*1024**2
   for i in range(n):
    if d[h+12*i+11]!=1:continue
    j=h+12*n+i*10
    loc=int.from_bytes(d[j:j+5],'big');size=int.from_bytes(d[j+5:j+10],'big')
-   if not 0<size<=min(budget,4*1024**2) or loc%block:continue
+   if not 0<size<=min(budget,32*1024**2) or loc%block:continue
    first=loc//block;last=first+(size+block-1)//block
    if last>m or last-first>1024:continue
    data=bytearray()
@@ -321,7 +401,13 @@ def _silver_input(f,stamp,tocstamp):
     entry=d[off+k*12:off+k*12+12]
     take=min(block,size-len(data))
     if entry[11] or int.from_bytes(entry[5:8],'little')<take:break
-    handle.seek(int.from_bytes(entry[:5],'little'));data.extend(handle.read(take))
+    handle.seek(int.from_bytes(entry[:5],'little'))
+    if k==first:
+     header=handle.read(min(take,65536))
+     if not any(marker in header for marker in (b'InputKey',b'Map Button','Map Button'.encode('utf-16le'))):break
+     data.extend(header)
+     take-=len(header)
+    data.extend(handle.read(take))
     budget-=take
    if len(data)==size:scan_block(bytes(data))
  return custom,bindings
@@ -405,6 +491,11 @@ def info(p):
 def running(game):
  name=['client-win64-shipping','silverpalaceclient'][game]
  return any((p.info['name'] or '').lower().startswith(name) for p in psutil.process_iter(['name']))
+def silver_moves(p,want):
+ config=spf_config(p)
+ files=[p]+([config] if config and config!=p else [])
+ return [(f,f.with_name(f.name[:-9] if want else f.name+'.disabled')) for f in files if active(f)!=want]
+
 def switch(p):
  game=int(p.is_relative_to(SP));root=SP if game else WU
  safe(p,root)
@@ -413,7 +504,7 @@ def switch(p):
   siblings=next((items for _,_,items in wu_groups() if p in items),None)
   if siblings is None:raise ValueError(tr_msg('Неизвестная группа'))
  on=active(p);plan=[]
- if game:plan=[(p,p.with_name(p.name+'.disabled' if on else p.name[:-9]))]
+ if game:plan=silver_moves(p,not on)
  else:
   if not on and p.parent!=WU:
    for q in siblings:
@@ -431,7 +522,7 @@ def switch(p):
   for a,b in reversed(done):b.rename(a)
   raise
  meta['status']='done';dump(record,meta)
- return plan[-1][1]
+ return plan[0 if game else -1][1]
 LOADER_KEYS=('xxmiPath','auroraPath')
 LOADER_EXES=('Resources/Bin/XXMI Launcher.exe','Aurora.exe')
 XX_CONFIG='XXMI Launcher Config.json'
@@ -540,7 +631,7 @@ def undo():
    for a,b in reversed(done):b.rename(a)
    raise
   data['status']='undone';dump(r,data)
-  return moves[0][1]
+  return moves[-1][1] if root==SP else moves[0][1]
  raise ValueError(tr_msg('Нет переключений для отмены'))
 
 

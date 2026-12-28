@@ -5,10 +5,11 @@ import releases
 def say(en,ru):return en if EN else ru
 
 def roots(game):
- root=lib.SP if game else lib.WU
+ root=P(prefs().get('downloads',str(BASE/'Downloads'))) if game is None else lib.SP if game else lib.WU
  tray=BASE/'backups/removed'
  if tray.drive.lower()!=root.drive.lower():tray=root.parent/'.Lethargia-removed'
  if tray.is_relative_to(root) or root.is_relative_to(tray) or tray.resolve()!=tray:raise ValueError(str(tray))
+ if game is None and (not root.is_absolute() or root.resolve()!=root or any(root.is_relative_to(p) or p.is_relative_to(root) for p in (lib.WU,lib.SP))):raise ValueError(str(root))
  return root,tray
 
 def batch(source,paths,game,folder):
@@ -25,6 +26,7 @@ def batch(source,paths,game,folder):
  dest.mkdir()
  record=dest/'record.json'
  meta=dict(root=str(root),folder=folder,time=time.time(),paths=[str(p.relative_to(root)) for p in paths])
+ if game is None:meta['downloads']=True
  dump(record,meta)
  moves=[(p,dest/str(i)/p.name) for i,p in enumerate(paths)]
  for _,q in moves:q.parent.mkdir()
@@ -48,7 +50,8 @@ def removed(game):
   if not f.is_file() or f.resolve()!=f:continue
   try:
    meta=json.loads(read(f))
-   if meta['root']!=str(root):continue
+   if meta['root']!=str(root) or bool(meta.get('downloads'))!=(game is None):continue
+   if game is None and any(P(rel).name!=rel or P(rel).suffix.lower() not in ('.zip','.rar','.7z','.pak') for rel in meta['paths']):continue
    paths=[root/rel for rel in meta['paths']]
    if paths and (d/'0'/paths[0].name).exists():yield d,paths
   except (OSError,ValueError,KeyError,TypeError):continue
@@ -61,8 +64,9 @@ def recover(game,d,paths):
   if p==root or not p.name or p.name in ('.','..'):raise ValueError(str(p))
   safe(p.parent,root)
   q=d/str(i)/p.name;safe(q,d)
-  if not game and any(clean(x).casefold()==clean(p).casefold() for x in dirs(p.parent)):raise FileExistsError(str(p))
-  if game and p.name.lower().endswith(('.pak','.pak.disabled')):
+  if game is None and (p.parent!=root or not q.is_file() or p.suffix.lower() not in ('.zip','.rar','.7z','.pak')):raise ValueError(str(p))
+  if game==0 and any(clean(x).casefold()==clean(p).casefold() for x in dirs(p.parent)):raise FileExistsError(str(p))
+  if game and (p.name.lower().endswith(('.pak','.pak.disabled')) or lib.spf.manifest(p)):
    twin=p.with_name(p.name[:-9] if p.name.lower().endswith('.disabled') else p.name+'.disabled')
    if twin.exists():raise FileExistsError(str(twin))
   moves.append((q,p))
@@ -74,8 +78,10 @@ def targets(game,p,folder):
  if p==root or not any(p==d if folder else p in mods for _,d,mods in groups):raise ValueError(str(p))
  if folder or not game:return [p]
  base=p.with_name(p.name[:-9]) if p.name.lower().endswith('.disabled') else p
- if (p.parent/'.lethargia-mod').is_file() and len([q for q in p.parent.rglob('*') if q.name.lower().endswith(('.pak','.pak.disabled'))])==1:return [p.parent]
- return [p]+[q for ext in ('.utoc','.ucas','.sig') if (q:=base.with_suffix(ext)).is_file()]
+ if (p.parent/'.lethargia-mod').is_file() and len(lib.silver_packages(p.parent))==1:return [p.parent]
+ if lib.spf.manifest(p):return [p]
+ config=lib.spf_config(p)
+ return [p]+([config] if config else [])+[q for ext in ('.utoc','.ucas','.sig') if (q:=base.with_suffix(ext)).is_file()]
 
 def idle(w):
  if w.updating or w.jobs_busy() or w.validating() or w.worker and w.worker.isRunning():raise ValueError(tr_msg('Дождись завершения установки'))
@@ -129,14 +135,18 @@ def remove_ui(w,p,folder=False):
 
 def restore_ui(w,parent):
  try:
-  idle(w);game=w.game;records=list(removed(game))
-  if not records:return QMessageBox.information(parent,'Lethargia',say('No removed mods for this library.','В этой библиотеке нет удалённых модов.'))
+  idle(w);records=[(game,d,paths) for game in (w.game,None) for d,paths in removed(game)]
+  if not records:return QMessageBox.information(parent,'Lethargia',say('No removed mods or downloads.','Удалённых модов и загрузок нет.'))
   d=QDialog(parent);d.setWindowTitle(say('Removed mods','Удалённые моды'));d.resize(570,370)
   l=stack(d,16,12);items=QListWidget();l.addWidget(items)
-  for directory,paths in records:items.addItem(directory.name[:15]+'   '+str(paths[0].relative_to(roots(game)[0])))
+  for game,directory,paths in records:
+   prefix=tr_msg('Загрузки')+'  /  ' if game is None else ''
+   more=f'  +{len(paths)-1}' if len(paths)>1 else ''
+   items.addItem(directory.name[:15]+'   '+prefix+str(paths[0].relative_to(roots(game)[0]))+more)
+   items.item(items.count()-1).setToolTip('\n'.join(str(p) for p in paths))
   items.setCurrentRow(0);line=row(l);line.addStretch();btn(line,tr_msg('Отмена'),d.reject);btn(line,say('Restore','Восстановить'),d.accept,'go')
   if d.exec() and items.currentRow()>=0:
-   idle(w);recover(game,*records[items.currentRow()]);w.refresh()
+   idle(w);recover(*records[items.currentRow()]);w.refresh()
    notify_saved(parent,say('Restored','Восстановлено'))
  except Exception as e:alarm(parent,e)
 
@@ -218,9 +228,9 @@ def describe(d):
  if d.parent==BASE/'backups/uninstalled':
   if (d/P(meta['original']).name).is_dir() and meta['component'] in ('XXMI','Aurora',releases.FIX):return stamp,meta['component']
  else:
-  for game in (0,1):
+  for game in (0,1,None):
    root,tray=roots(game)
-   if d.parent==tray and str(root)==meta['root'] and (d/'0'/P(meta['paths'][0]).name).exists():return stamp,meta['paths'][0]
+   if d.parent==tray and str(root)==meta['root'] and bool(meta.get('downloads'))==(game is None) and (d/'0'/P(meta['paths'][0]).name).exists():return stamp,(tr_msg('Загрузки')+' / ' if game is None else '')+meta['paths'][0]
  raise ValueError(str(d))
 
 def measure(d):
@@ -240,7 +250,7 @@ def purge(d):
 def candidates(days):
  out=[]
  folders={BASE/'backups',BASE/'backups/uninstalled',BASE/'backups/keybinds'}
- for game in (0,1):
+ for game in (0,1,None):
   try:folders.add(roots(game)[1])
   except (OSError,ValueError):continue
  for parent in folders:

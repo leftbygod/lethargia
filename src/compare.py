@@ -1,19 +1,40 @@
 from language import EN,tr_msg
 from widgets import *
 from library import prefs
-import recovery,menu_maker,modelcover,concurrent.futures
+import recovery,menu_maker,modelcover,concurrent.futures,preview_worker,library,threading
 import mod_sources
 renders=concurrent.futures.ThreadPoolExecutor(1)
 
 def previews_for_card(path, color):
- images=[]
+ stamp=None
  for mode in ([True,False] if color else [False]):
   try:
+   if path.is_relative_to(SP):
+    image=preview_worker.render(path,mode)
+    return [image] if image else []
+   if mode and path.is_dir():stamp=modelcover.preview_stamp(path,True)
    image=modelcover.build(path,mode)
+   if image and not mode and stamp:modelcover.remember_fallback(path,image,stamp)
   except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
    continue
-  if image:images.append(image)
- return images
+  if image:return [image]
+ return []
+
+jobs={}
+jobs_lock=threading.RLock()
+def request_preview(path,color):
+ key=(str(path.parent/clean(path)).removesuffix('.disabled'),color)
+ with jobs_lock:
+  job=jobs.get(key)
+  if not job or job.done():
+   if color=='keys':job=renders.submit(preview_worker.worker,str(path),'keys')
+   else:job=renders.submit(previews_for_card,path,color)
+   jobs[key]=job
+   def finished(f):
+    with jobs_lock:
+     if jobs.get(key) is f:jobs.pop(key)
+   job.add_done_callback(finished)
+  return job
 
 class SkinFrame(QFrame):
  def mousePressEvent(self,e):
@@ -51,7 +72,9 @@ class Compare(QWidget):
  def fill(self,g,p):
   if (self.current or ('',None))[:2]!=(g or ('',None))[:2]:self.field.clear();self.sc.verticalScrollBar().setValue(0)
   self.current=g;self.fav.setEnabled(bool(g));self.fav.setChecked(bool(g and self.owner.fav(g)));self.head.setText(g[0] if g else GAME[self.owner.game])
-  for x in self.cards:x.hide();x.deleteLater()
+  previous=self.cards
+  for x in previous:
+   x.hide();x.deleteLater()
   self.cards=[]
   if g:
    for item in g[2]:self.cards.append(self.card(item))
@@ -59,6 +82,10 @@ class Compare(QWidget):
   if g and not g[2]:
    empty=QWidget(self.body);v=stack(empty,26,10);v.addStretch();label(v,tr_msg('В этой папке пока нет модов'),'dim').setAlignment(Qt.AlignCenter)
    actions=row(v);actions.addStretch();btn(actions,tr_msg('Добавить мод'),self.owner.add,'go');btn(actions,tr_msg('Открыть папку'),partial(shell,g[1]));actions.addStretch();v.addStretch();self.cards.append(empty)
+  current={getattr(x,'preview_job',None) for x in self.cards}
+  for x in previous:
+   job=getattr(x,'preview_job',None)
+   if job and job not in current:job.cancel()
   self.arrange()
  def arrange(self,*_):
   while self.grid.count():self.grid.takeAt(0)
@@ -72,7 +99,8 @@ class Compare(QWidget):
  def card(self,p):
   on=active(p);c=SkinFrame(self.body);c.flip=partial(self.owner.toggle,p);c.setCursor(Qt.PointingHandCursor);c.setObjectName('enabledCard' if on else 'disabledCard');c.setToolTip(title(p));c.setFixedHeight(440);c.setMinimumWidth(0);c.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
   l=stack(c,13,11);r=row(l);t=label(r,title(p),'strong',True,1);t.setMaximumHeight(42);t.setToolTip(title(p))
-  keys=info(p)[1]
+  deferred=[]
+  keys=library.silver_keys(p,deferred) if p.is_file() and p.is_relative_to(SP) else info(p)[1]
   if p.is_dir() and ((p/'LethargiaPanel').is_dir() or (keys and menu_maker.cycles(p))):
    btn(r,tr_msg('Меню'),partial(menu_maker.show_menu,self.owner,p),'quiet').setToolTip(tr_msg('Создать или отключить меню WWMI'))
   def more():
@@ -101,6 +129,7 @@ class Compare(QWidget):
   images=pictures(p);cover=prefs.get('covers',{}).get(token)
   if cover and P(cover).is_file():images.insert(0,P(cover))
   pos=next((i for i,f in enumerate(images) if f.name==prefs.get('previews',{}).get(token)),0)
+  pending=p.is_relative_to(SP) and not spf.manifest(p)
   class Photo(QAbstractButton):
    def paintEvent(self,e):
     painter=QPainter(self);painter.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform)
@@ -110,7 +139,8 @@ class Compare(QWidget):
       size=pm.size().scaled(self.size(),Qt.KeepAspectRatio);rect=QRect(QPoint(),size);rect.moveCenter(self.rect().center());painter.drawPixmap(rect,pm)
     else:
      painter.setPen(QPen(QColor(210,226,240,40),1));painter.setBrush(QColor(9,13,22,44));painter.drawRoundedRect(self.rect().adjusted(2,2,-2,-2),4,4)
-     painter.setPen(QColor('#c3cdd9'));painter.setFont(font(14,True));painter.drawText(self.rect(),Qt.AlignCenter,tr_msg('Нет превью'))
+     message=ui_pair('Preparing preview…','Готовим превью…') if pending else tr_msg('Нет превью')
+     painter.setPen(QColor('#c3cdd9'));painter.setFont(font(14,True));painter.drawText(self.rect(),Qt.AlignCenter,message)
     painter.end()
   v=Photo();v.setCursor(Qt.PointingHandCursor);v.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding);left.addWidget(v,1)
   def assign(src):
@@ -140,13 +170,30 @@ class Compare(QWidget):
    pos=(pos+n)%len(images);v.update();prefs.setdefault('previews',{})[token]=images[pos].name;dump(BASE/'user.json',prefs);num.setText(f'{pos+1} / {len(images)}')
   controls,num=preview_pager(left,slide);num.setText(f'{pos+1} / {len(images)}')
   controls.setVisible(len(images)>1)
-  if p.is_dir() or p.is_relative_to(SP):
-   job=renders.submit(previews_for_card,p,prefs.get('colorPreview',True))
+  def show_keys(keys):
+   if not keys:return
+   right=stack();center.addLayout(right,4)
+   heading=ui_pair('SPF controls','Управление SPF') if any(k[4].startswith('SPF ·') for k in keys) else tr_msg('КЛАВИШИ    ')+str(len(keys))
+   label(right,heading,'cap');body=area(right)
+   for rank,key,name,file,src in keys:
+    block=panel(body,'hot',8,5);lab=label(block,name,'mint' if rank==0 else 'dim',True);lab.setToolTip(file+'\n'+src);key_widget(block,self.owner,self.owner,p,key,name,file,src)
+   body.addStretch()
+  if not deferred:show_keys(keys)
+  if p.is_dir() or pending:
+   color=prefs.get('colorPreview',True)
+   try:cached=modelcover.cached_preview(p,color)
+   except (OSError,ValueError):cached=None
+   job=concurrent.futures.Future() if cached else request_preview(p,color)
+   if cached:job.set_result([cached])
+   c.preview_job=request_preview(p,'keys') if cached and deferred else job
    timer=QTimer(v)
    def loaded():
-    nonlocal pos
+    nonlocal pos,pending
     if not job.done():return
     timer.stop()
+    if deferred and not cached:show_keys(library.silver_keys(p,[]))
+    pending=False
+    v.update()
     try:ready=job.result()
     except Exception:return
     if not ready:return
@@ -156,13 +203,15 @@ class Compare(QWidget):
     src=images[pos]
     controls.setVisible(len(images)>1);num.setText(f'{pos+1} / {len(images)}')
     v.setToolTip(('Color preview is approximate. Right-click to enlarge.' if EN else 'Цвета приблизительные. ПКМ — увеличить.') if src.name.endswith('-color.png') else tr_msg('Статичная модель без текстур. Правая кнопка — увеличить. Левая — переключить мод.'));v.update()
-   timer.timeout.connect(loaded);timer.start(35);v.destroyed.connect(lambda:job.cancel())
-  if keys:
-   right=stack();center.addLayout(right,4)
-   label(right,tr_msg('КЛАВИШИ    ')+str(len(keys)),'cap');body=area(right)
-  for rank,key,name,file,src in keys:
-   block=panel(body,'hot',8,5);lab=label(block,name,'mint' if rank==0 else 'dim',True);lab.setToolTip(file+'\n'+src);key_widget(block,self.owner,self.owner,p,key,name,file,src)
-  if keys:body.addStretch()
+   if cached and deferred:
+    key_timer=QTimer(v)
+    def update_keys():
+     if c.preview_job.done():
+      key_timer.stop()
+      show_keys(library.silver_keys(p,[]))
+    key_timer.timeout.connect(update_keys);key_timer.start(35)
+   if cached:loaded()
+   else:timer.timeout.connect(loaded);timer.start(35)
   actions=row(l,6)
   btn(actions,tr_msg('Выключить') if on else tr_msg('Включить'),partial(self.owner.toggle,p),'quiet')
   btn(actions,tr_msg('Превью'),zoom,'quiet');btn(actions,tr_msg('Папка'),partial(shell,p if p.is_dir() else p.parent),'quiet')

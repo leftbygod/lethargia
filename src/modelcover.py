@@ -3,6 +3,7 @@ from library import *
 import hashlib,struct,array,mmap
 from PySide6.QtCore import Qt
 RENDERER=BASE/'Engines/ModelCover.exe'
+# Renderer revisions only. Keep these stable across application upgrades.
 VERSION='model-HD4'
 COLOR_VERSION='color13'
 
@@ -258,8 +259,11 @@ def component_id(s):
 def local_materials(p,options):
  # Match the character buffer, never a translated character / directory name.
  # Only consider conventional character textures, not sibling INI commands.
- import itertools
  ids={component_id(s) for _,_,s in options}-{None}
+ return shared_materials(p,ids)
+
+def shared_materials(p,ids):
+ import itertools
  if not ids:return {}
  found={}
  for sibling in dirs(p.parent)[:32]:
@@ -287,11 +291,15 @@ def local_materials(p,options):
   except (OSError,ValueError):continue
  return found
 
-def preview_stamp(p, color):
+@lru_cache(maxsize=1024)
+def preview_component(path,size,stamp):
+ return component_id(read(path).lower()) if size<=5000000 else None
+
+def preview_stamp(p, color, legacy=False):
  # Use only directory metadata in the common path. Rename on enable/
  # disable is deliberately excluded from the identity of the mod.
  entries=[]
- def collect(root, prefix, shared=False):
+ def collect(root, prefix):
   pending=[root]
   while pending:
    folder=pending.pop()
@@ -301,19 +309,31 @@ def preview_stamp(p, color):
       if not item.name.upper().startswith('DISABLED') and not item.is_junction():
        pending.append(P(item.path))
       continue
-     if shared and not item.name.lower().endswith(('.ini','.dds')):continue
+     if not legacy and not item.name.lower().endswith(('.ini','.dds','.buf','.bin','.hlsl','.hlsli')):continue
      info=item.stat(follow_symlinks=False)
      if info.st_file_attributes&1024:continue
      entries.append((prefix,os.path.relpath(item.path,root),info.st_size,info.st_mtime_ns))
  collect(p,'')
  if color:
-  for sibling in dirs(p.parent)[:32]:
-   if sibling!=p:
-    collect(sibling,clean(sibling),True)
+  def components(folder):
+   result=set()
+   for ini in inis(folder):
+    stat=ini.stat()
+    result.add(preview_component(ini,stat.st_size,stat.st_mtime_ns))
+   return result-{None}
+  ids=components(p) if not legacy else set()
+  if legacy:
+   for sibling in dirs(p.parent)[:32]:
+    if sibling!=p:collect(sibling,clean(sibling))
+  else:
+   for ident,files in shared_materials(p,ids).items():
+    for file in files:
+     stat=file.stat()
+     entries.append((ident,file.name,stat.st_size,stat.st_mtime_ns))
  return hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
 
 def build(p,color=False):
- if p.is_file() and p.is_relative_to(SP):return silver_build(p,color)
+ if p.is_file() and p.is_relative_to(SP):return silver_build(p,color) if p.name.lower().endswith(('.pak','.pak.disabled')) else None
  # A switch can rename a folder while its preview is queued or rendering.
  # Only follow the matching enabled/disabled name within the same group.
  for attempt in range(2):
@@ -333,24 +353,38 @@ def build(p,color=False):
   except ValueError:
    if p.is_dir():raise
 
-def build_preview(p,color,stamp):
+def preview_record(p,color):
  root=BASE/'covers/models'
  identity=hashlib.sha256((str(p.parent/clean(p))+VERSION+'-layout3'+(COLOR_VERSION if color else 'False')).encode()).hexdigest()
- record=root/(identity+'.json')
+ return root/(identity+'.json')
+
+def cached_wuwa(p,color,stamp):
+ record=preview_record(p,color)
  try:
   if record.is_file() and record.stat().st_size<1024:
    cached=json.loads(record.read_text('utf8'))
-   if cached['stamp']==stamp:
+   if cached['stamp']==stamp or ('schema' not in cached and cached['stamp']==preview_stamp(p,color,True)):
     name=cached['name']
     if name and re.fullmatch(r'[a-f0-9]{64}(?:-color)?\.png',name):
-     image=root/name
-     if image.is_file() and image.stat().st_size>8:return image
+     image=record.parent/name
+     if image.is_file() and image.stat().st_size>8:
+      if cached['stamp']!=stamp:dump(record,dict(stamp=stamp,name=name,schema=2))
+      return image
  except (OSError,ValueError,TypeError,KeyError):pass
+
+def remember_fallback(p,image,stamp):
+ if p.is_dir() and preview_stamp(p,True)==stamp:
+  dump(preview_record(p,True),dict(stamp=stamp,name=image.name,schema=2))
+
+def build_preview(p,color,stamp):
+ record=preview_record(p,color)
+ image=cached_wuwa(p,color,stamp)
+ if image:return image
  image=build_wuwa(p,color,stamp)
  if image and p.is_dir() and preview_stamp(p,color)==stamp:
   try:
-   root.mkdir(parents=True,exist_ok=True)
-   dump(record,dict(stamp=stamp,name=image.name))
+   record.parent.mkdir(parents=True,exist_ok=True)
+   dump(record,dict(stamp=stamp,name=image.name,schema=2))
   except OSError:pass
  return image
 
@@ -385,7 +419,16 @@ def build_wuwa(p,color,preview=None):
   key=hashlib.sha256((key+COLOR_VERSION+repr(sorted(files))).encode()).hexdigest()+'-color'
  root=BASE/'covers/models';root.mkdir(parents=True,exist_ok=True)
  dest=root/(key+'.png')
- if dest.is_file():return dest
+ # Older image names did not include all local mesh and texture inputs.
+ # Never reuse the same PNG after its validated input stamp changed.
+ if preview:
+  record=preview_record(p,color)
+  try:
+   previous=json.loads(record.read_text('utf8')) if record.stat().st_size<1024 else {}
+   if isinstance(previous,dict) and previous.get('schema')==2 and previous.get('stamp')!=preview:
+    dest=root/(hashlib.sha256((key+preview).encode()).hexdigest()+('-color' if color else '')+'.png')
+  except (OSError,ValueError,TypeError):pass
+ if dest.is_file() and dest.stat().st_size>8:return dest
  with contextlib.ExitStack() as stack:
   for _,mesh,_ in options:
    if mesh.short:mesh.expand_indices(P(stack.enter_context(tempfile.TemporaryDirectory())))
@@ -489,7 +532,7 @@ def silver_meshes(data,start_at=0,stop_at=None):
   end=start+width*count
   if end+16>limit:continue
   stride,n,size,num=struct.unpack_from('<4I',data,end)
-  if stride!=12 or size!=12 or n!=num or not 100<=n<=600000 or end+16+n*12>limit:continue
+  if stride!=12 or size!=12 or n!=num or not 100<=n<=1000000 or end+16+n*12>limit:continue
   yield n,start,end,width,count
 
 def silver_chunks(toc,data,expanded=None,physical=None):
@@ -570,15 +613,21 @@ def silver_materials(raw,num):
  return {}
 
 def silver_sections(raw,count):
- sections=[];cursor=0
+ sections=[];cursor=declared=0
  # Verify a full, ordered LOD. Reject partial matches or other LODs.
- for m in re.finditer(rb'\x05\x00.\x00.{8}\x00\x00\x00\x00[\x00-\x03][\x00\x01]\x00\x00\x00[\x00\x01]\x00\x00\x00',raw,re.S):
+ for m in re.finditer(rb'\x05[\x00\x01].\x00.{8}\x00\x00\x00\x00[\x00-\x03][\x00\x01]\x00\x00\x00[\x00\x01]\x00\x00\x00',raw,re.S):
   mid,first,tris=struct.unpack_from('<HII',raw,m.start()+2)
-  if not first:sections=[];cursor=0
-  if first!=cursor or not tris or first+tris*3>count or len(sections)>=256:continue
-  sections.append((mid,first,tris*3));cursor+=tris*3
- if not sections or cursor!=count:return [],{}
+  if not first:
+   sections=[];cursor=0
+   declared=struct.unpack_from('<I',raw,m.start()-4)[0] if m.start()>=4 else 0
+  if first<cursor or first%3 or not tris or first+tris*3>count or len(sections)>=256:continue
+  sections.append((mid,first,tris*3));cursor=first+tris*3
+ if not sections:return [],{}
  slots=silver_materials(raw,max(s[0] for s in sections)+1)
+ if sum(s[2] for s in sections)!=count:
+  # Some exports retain unused indices between sections. Require the complete
+  # declared section list before omitting those ranges.
+  if not slots or declared!=len(sections) or [s[0] for s in sections]!=list(range(len(slots))):return [],{}
  return sections,slots
 
 def silver_textures(data,chunks):
@@ -586,19 +635,26 @@ def silver_textures(data,chunks):
  for (key,kind),(pos,size) in chunks.items():
   if kind!=1:continue
   h=data[pos:pos+min(size,8192)].lower()
-  names=re.findall(rb'/(\w+_(?:d|diffuse|basecolor|albedo|bc))\b',h)
+  names=re.findall(rb'/(\w+_(?:d|diffuse|basecolor|albedo|bc|color))\b',h)
   if not names:continue
   matches=re.findall(rb'/((?:mi_|m_|mat_)\w+)\b',h)
   if matches and len(set(names))==1:aliases.setdefault(matches[0],names[0])
   tag=re.search(rb'pf_(bc7|dxt5|dxt1)\x00',h)
   if not tag or tag.start()<16:continue
   w,ht,layers,length=struct.unpack_from('<4I',h,tag.start()-16)
-  if any(x not in (128,256,512,1024,2048,4096,8192) for x in (w,ht)) or layers!=1 or length!=len(tag[0]):continue
+  if any(x not in (64,128,256,512,1024,2048,4096,8192) for x in (w,ht)) or layers!=1 or length!=len(tag[0]):continue
   bulk=chunks.get((key,2))
   offset=pos+tag.end()+12
   loc,cap=bulk or (offset,pos+size-offset)
   # Streamed BC7 uses raw bulk mips. Inline DXT5 stores dimensions between levels.
   factor=2 if tag[1]==b'dxt1' else 1
+  if bulk and tag.end()+20<=len(h):
+   # Streamed textures may omit the highest resolution mips.
+   skip,levels,_,bw,bh=struct.unpack_from('<5I',h,tag.end())
+   if skip<=6 and levels>0 and (bw,bh)==(w>>skip,ht>>skip) and min(bw,bh)>=64:
+    w,ht=bw,bh
+  if bulk and min(w,ht)>=128 and cap<w*ht//factor and cap>=w*ht//(4*factor):
+   w//=2;ht//=2
   while min(w,ht)>1024 and cap>=w*ht//factor+16:
    skip=w*ht//factor+(0 if bulk else 16)
    if not bulk and struct.unpack_from('<II',data,loc+w*ht//factor)!=(w,ht):break
@@ -609,10 +665,10 @@ def silver_textures(data,chunks):
 
 def silver_texture(data,folder,material,textures,aliases,maps,first=0):
  name=aliases.get(material)
- if not name:
+ if name not in textures:
   # Standard role materials use MI_<character>_C_<part> and T_<character>_<part>_D.
   stem=re.sub(rb'([a-z])0[1-9]$',rb'\1',material[3:].replace(b'_c_',b'_'))
-  name=next((b't_'+stem+b'_'+suffix for suffix in (b'd',b'diffuse',b'basecolor',b'albedo',b'bc') if b't_'+stem+b'_'+suffix in textures),None)
+  name=next((b't_'+stem+b'_'+suffix for suffix in (b'd',b'diffuse',b'basecolor',b'albedo',b'bc',b'color') if b't_'+stem+b'_'+suffix in textures),None)
  if name in textures and name not in maps and len(maps)<32:
   loc,code,w,ht=textures[name]
   pixels=data[loc:loc+w*ht//(2 if code==1 else 1)]
@@ -640,26 +696,60 @@ def silver_uv(data,mesh,limit=None):
   for i in range(4):coords[i::16]=data[uv+8+i:uv+8+4*channels*n:4*channels]
  return coords
 
-def silver_inputs(toc,data,mesh,folder,chunks=None):
+def silver_outfit(data,chunks,sections):
+ # A wardrobe can use one mesh for several outfits. Read consecutive
+ # SetMaterial calls with literal slot numbers and a named material variable.
+ # Only select a group when the alternatives share a base and cover the mesh.
+ active={mid for mid,_,num in sections if num>6}
+ if len(active)<2:return None
+ for (_,kind),(pos,size) in chunks.items():
+  if kind!=1 or size>4*1024**2:continue
+  header=data[pos:pos+min(65536,size)]
+  if b'SetMaterial' not in header or b'OnButtonClicked' not in header:continue
+  names,cur=silver_names(header)
+  if 'SetMaterial' not in names:continue
+  call=struct.pack('<II',names.index('SetMaterial'),0)
+  pattern=rb'\x1b'+re.escape(call)+rb'\x1d(....)\x01\x01\0\0\0(....)'
+  groups=[];last=-1
+  for match in re.finditer(pattern,data[pos+cur:pos+size],re.S):
+   slot,variable=struct.unpack('<II',match[1]+match[2])
+   if variable>=len(names) or slot not in active:continue
+   if not groups or match.start()-last>256:groups.append(set())
+   groups[-1].add(slot)
+   last=match.end()
+  if len(groups)==2 and groups[0]&groups[1] and groups[0]|groups[1]==active:
+   return groups[0]
+ return None
+
+def silver_inputs(toc,data,mesh,folder,chunks=None,color=True,hidden=()):
  n,a,b,width,count=mesh
  if chunks is None:chunks=silver_chunks(toc,data)
  source=next(((pos,size) for (_,kind),(pos,size) in chunks.items() if kind==1 and pos<=a and b+16+n*12<=pos+size),None)
  if not source:return
  start=source[0]
- if a-start>16000000:return
- coords=silver_uv(data,mesh,start+source[1])
- if not coords:return
+ if a-start>32000000:return
  raw=data[start:a]
  sections,slots=silver_sections(raw,count)
  if not slots:return
+ outfit=silver_outfit(data,chunks,sections)
+ if outfit:sections=[s for s in sections if s[0] in outfit]
+ if hidden:
+  visible=[s for s in sections if s[0] not in hidden]
+  if visible:sections=visible
+ if not color:return '\n'.join(f'{first} {num}' for _,first,num in sections)
+ coords=silver_uv(data,mesh,start+source[1])
+ if not coords:return
  textures,aliases=silver_textures(data,chunks)
  if not textures:return
  maps={};commands=[];covered=0
  for mid,first,num in sections:
   index=silver_texture(data,folder,slots[mid],textures,aliases,maps)
   if index:covered+=num
+  elif b'_skin' in slots[mid]:
+   index=34
+   if not (folder/'34.rgba').exists():write_material(folder,34,bytes((247,213,201,255))*16)
   commands.append(f'{first} {num} {index}')
- if covered<count*.60:return
+ if covered<sum(s[2] for s in sections)*.15:return
  (folder/'TexCoord.buf').write_bytes(coords)
  return '\n'.join(commands)
 
@@ -696,13 +786,16 @@ def silver_parts(data,chunks):
  for (_,kind),(pos,size) in chunks.items():
   if kind!=1 or size<1024:continue
   header=data[pos:pos+min(size,65536)]
-  asset=re.search(rb'/Game/[^\x00-\x20]{1,256}?/(SK_\w+)',header)
-  if not asset:continue
-  name=asset[1].lower()
-  role=re.search(rb'_(body|hair|face|head)\d*$',name)
+  names,_=silver_names(header)
+  paths=[item.encode('ascii') for item in names if item.startswith('/Game/')]
+  if not paths:paths=[header]
+  role=None
+  for path in paths:
+   role=re.search(rb'/game/[^\x00-\x20]{1,256}?/(sk_\w+_(body|hair|face|head|hat)\d*)\b',path.lower())
+   if role:break
   if not role:continue
   skeleton=re.search(rb'/(SK_\w+_Skeleton)\b',header)
-  parts[pos]=(role[1],skeleton[1].lower() if skeleton else None,name,pos+size)
+  parts[pos]=(role[2],skeleton[1].lower() if skeleton else None,role[1],pos+size)
  return parts
 
 def silver_companion(data,chunks,skeleton,role,folder,color,offset):
@@ -732,9 +825,9 @@ def silver_companion(data,chunks,skeleton,role,folder,color,offset):
     tint=0
     if color:
      if b'cornea' in material:continue
-     tint=silver_texture(data,folder,material,textures,aliases,maps,36 if role==b'hair' else 68)
+     tint=silver_texture(data,folder,material,textures,aliases,maps,{b'hair':36,b'face':68,b'hat':100}[role])
      if not tint:
-      if role==b'hair':tint=33
+      if role in (b'hair',b'hat'):tint=33
       elif b'pupil' in material or b'iris' in material:tint=35
       elif b'lash' in material:tint=36
       else:tint=34
@@ -752,13 +845,13 @@ def silver_companion(data,chunks,skeleton,role,folder,color,offset):
    return '\n'.join(commands)
  return ''
 
-def silver_add_parts(data,chunks,mesh,folder,color,others):
+def silver_add_parts(data,chunks,mesh,folder,color,others,used=None):
  parts=silver_parts(data,chunks)
  body=next((v for pos,v in parts.items() if pos<=mesh[1]<v[3]),None)
  if not body or body[0]!=b'body' or not body[1]:return ''
  rig=body[1]
  commands=[]
- for role in (b'hair',b'face'):
+ for role in (b'hair',b'face',b'hat'):
   offset=(folder/'Index.buf').stat().st_size//4
   try:extra=silver_companion(data,chunks,rig,role,folder,color,offset)
   except (ValueError,struct.error,OverflowError):extra=''
@@ -768,7 +861,9 @@ def silver_add_parts(data,chunks,mesh,folder,color,others):
      with src.open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as other,silver_data(toc,other) as (view,entries):
       extra=silver_companion(view,entries,rig,role,folder,color,offset)
     except (OSError,ValueError,struct.error,OverflowError):continue
-    if extra:break
+    if extra:
+     if used is not None:used.append((src,toc))
+     break
   if extra:commands.append(extra)
  return '\n'.join(commands)
 
@@ -791,7 +886,7 @@ def silver_neighbors(p,src):
    if len(result)>=12:return result
  return result
 
-def silver_build(p,color=False):
+def silver_cache(p,color=False,dependencies=None):
  safe(p,SP)
  base=p.with_suffix('') if p.name.lower().endswith('.disabled') else p
  src=base.with_suffix('.ucas')
@@ -799,7 +894,7 @@ def silver_build(p,color=False):
  safe(src,SP)
  st=src.stat()
  if not 1024<=st.st_size<=2*1024**3:return
- root=BASE/'covers/models';root.mkdir(parents=True,exist_ok=True)
+ root=BASE/'covers/models'
  toc=base.with_suffix('.utoc')
  if toc.is_file():
   safe(toc,SP)
@@ -809,12 +904,41 @@ def silver_build(p,color=False):
   toc=None
   toc_version=None
  others=silver_neighbors(p,src) if toc else []
- siblings=[(str(f),f.stat().st_size,f.stat().st_mtime_ns) for pair in others for f in pair]
- key=hashlib.sha256(f'{VERSION}|sp12|{src}|{st.st_size}|{st.st_mtime_ns}|{toc_version}|{siblings}'.encode()).hexdigest()
+ config=spf_config(p)
+ targets,hidden=spf.preview_targets(config) if config else (set(),set())
+ settings=(sorted(targets),sorted(hidden))
+ # A complete local model does not depend on other costumes in its group.
+ identity=f'{VERSION}|sp24|{src}|{st.st_size}|{st.st_mtime_ns}|{toc_version}|{settings}'
+ record=root/(hashlib.sha256(identity.encode()).hexdigest()+'.deps')
+ if dependencies is None and record.is_file() and record.stat().st_size<16384:
+  try:
+   required=json.loads(record.read_text('utf8'))
+   selected=[pair for pair in others if str(pair[0]) in required]
+   if isinstance(required,list) and len(selected)==len(required):dependencies=selected
+  except (OSError,ValueError,TypeError):pass
+ siblings=[(str(f),f.stat().st_size,f.stat().st_mtime_ns) for pair in (others if dependencies is None else dependencies) for f in pair]
+ key=hashlib.sha256(f'{VERSION}|sp24|{src}|{st.st_size}|{st.st_mtime_ns}|{toc_version}|{siblings}|{settings}'.encode()).hexdigest()
  if color:key+='-color'
  dest=root/(key+'.png')
+ return dest,src,toc,others,targets,hidden,record
+
+def cached_preview(p,color):
+ if p.is_relative_to(SP):
+  if not p.name.lower().endswith(('.pak','.pak.disabled')):return None
+  state=silver_cache(p,color)
+  if state and state[0].is_file() and state[0].stat().st_size>8:return state[0]
+  if color and (not state or state[0].with_suffix('.empty').is_file()):return cached_preview(p,False)
+ elif p.is_dir() and p.is_relative_to(WU):
+  safe(p,WU)
+  return cached_wuwa(p,color,preview_stamp(p,color))
+
+def silver_build(p,color=False):
+ state=silver_cache(p,color)
+ if not state:return
+ dest,src,toc,others,targets,hidden,record=state
+ root=dest.parent;root.mkdir(parents=True,exist_ok=True)
  if dest.is_file():return dest
- missing=root/(key+'.empty')
+ missing=dest.with_suffix('.empty')
  if missing.is_file():return
  with src.open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as original,silver_data(toc,original) as (data,chunks):
   import itertools
@@ -823,13 +947,16 @@ def silver_build(p,color=False):
   parts=silver_parts(data,chunks)
   def priority(mesh):
    n,start=mesh[:2]
-   role=next((v[0] for pos,v in parts.items() if pos<=start<v[3]),None)
+   role,_,name,_=next((v for pos,v in parts.items() if pos<=start<v[3]),(None,None,None,None))
    rank=next((i for pos,end,i in offsets if pos<=start<end),-1)
-   return (2 if role==b"body" else 0 if role in (b"face",b"hair",b"head") else 1),n,rank,start
+   # Equal meshes in one export can be repeated after the material table.
+   return (3 if role==b"body" and name in targets else 2 if role==b"body" else 0 if role in (b"face",b"hair",b"head",b"hat") else 1),n,rank,-start
   # Never substitute a detached head or hair for an available body.
   choices.sort(key=priority,reverse=True)
-  if choices and priority(choices[0])[0]==2:
-   choices=[mesh for mesh in choices if priority(mesh)[0]==2]
+  if choices and priority(choices[0])[0]>=2:
+   choices=[mesh for mesh in choices if priority(mesh)[0]>=2]
+  else:
+   choices=[mesh for mesh in choices if priority(mesh)[0]==1]
   seen=set()
   for n,a,b,width,count in choices:
    signature=(n,count,data[a:a+64],data[b+16:b+80])
@@ -838,21 +965,36 @@ def silver_build(p,color=False):
    if len(seen)>24:break
    idx=array.array('H' if width==2 else 'I',data[a:b])
    if max(idx)>=n:continue
+   vertices=data[b+16:b+16+n*12]
+   heights=memoryview(vertices).cast('f')[2::3]
+   if not 60<=max(heights)-min(heights)<=260:continue
+   if priority((n,a,b,width,count))[0]==1 and (min(heights)>45 or max(heights)<90):continue
    with tempfile.TemporaryDirectory() as tmp:
     folder=P(tmp)
     (folder/'Index.buf').write_bytes(array.array('I',idx).tobytes())
-    (folder/'Position.buf').write_bytes(data[b+16:b+16+n*12])
-    if color:
-     try:cmd=silver_inputs(toc,data,(n,a,b,width,count),folder,chunks)
-     except (ValueError,struct.error,OverflowError):continue
-     if not cmd:continue
-    else:cmd=f'0 {count}'
-    extra=silver_add_parts(data,chunks,(n,a,b,width,count),folder,color,others)
+    (folder/'Position.buf').write_bytes(vertices)
+    use_hidden=hidden if priority((n,a,b,width,count))[0]==3 else ()
+    try:cmd=silver_inputs(toc,data,(n,a,b,width,count),folder,chunks,color,use_hidden)
+    except (ValueError,struct.error,OverflowError):continue
+    if not cmd:
+     if color:continue
+     cmd=f'0 {count}'
+    used=[]
+    extra=silver_add_parts(data,chunks,(n,a,b,width,count),folder,color,others,used)
     if extra:cmd+='\n'+extra
     res=subprocess.run([str(RENDERER),tmp,*(['--color',tmp] if color else []),'--parts'],input=cmd.encode(),capture_output=True,timeout=32,creationflags=subprocess.CREATE_NO_WINDOW)
     if not res.returncode and res.stdout.startswith(b'\x89PNG'):
+     current=silver_cache(p,color)
+     if not current or current[0]!=dest:return
+     # Keep the full dependency set when a missing companion could appear later.
+     if used or any(role==b'face' and rig for role,rig,_,_ in parts.values()):
+      selected=silver_cache(p,color,used)
+      dest=selected[0]
+      dump(record,[str(pair[0]) for pair in used])
      part=root/(uuid.uuid4().hex+'.tmp');part.write_bytes(res.stdout);os.replace(part,dest);return dest
-  if not choices:missing.touch()
+ if not choices or color:
+  current=silver_cache(p,color)
+  if current and current[0]==dest:missing.touch()
 
 
 

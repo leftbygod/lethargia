@@ -3,13 +3,17 @@ import sys,os,traceback
 ROOT=Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve().parent
 if ROOT.name=='src':ROOT=ROOT.parent
 os.chdir(ROOT)
+if __name__=='__main__' and '--preview-worker' in sys.argv:
+ import preview_worker
+ preview_worker.run()
+ sys.exit()
 if __name__=='__main__' and '--mcp' in sys.argv:
  from bridge import serve
  serve();sys.exit()
 from widgets import *
 from language import EN,tr_msg
 from setup_ui import Setup,LauncherSettings
-import recovery
+import recovery, downloads
 from bookmarks_ui import Bookmarks
 from fixer_ui import Fixer,FixTask
 from profiles_ui import Profiles
@@ -132,14 +136,14 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.change(0);self.showpage(0);QTimer.singleShot(100,self.layoutgrid)
   QShortcut(QKeySequence('Ctrl+F'),self,activated=self.search.setFocus)
   QShortcut(QKeySequence('Ctrl+R'),self,activated=self.refresh)
- def change(self,i):
+ def change(self,i,want=None):
   self.map_overlay.hide()
   self.games.setCurrentIndex(i);self.game=i;self.g=self.p=None;self.overlay.hide();self.search.clear();self.filter=0
   self.fixbtn.setVisible(i==0)
   self.barTop.clean.setChecked(False)
   self.mode.clear();self.mode.addItems(['Aurora'] if i else ['DX11, XXMI',tr_msg('DX12, Позже')])
   if not i:self.mode.model().item(1).setEnabled(False)
-  self.refresh();self.showpage(0)
+  self.refresh(want);self.showpage(0)
  def profiles(self):
   if self.validating() or self.worker and self.worker.isRunning() or self.jobs_busy():return alarm(self,tr_msg('Дождись завершения установки'))
   self.refresh()
@@ -451,7 +455,9 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if i==4:self.catalog(i)
   if i==3:self.listfiles()
  def add(self):
-  f,_=QFileDialog.getOpenFileName(self,tr_msg('Добавить мод'),str(DOWNLOADS),tr_msg('Моды (*.zip *.7z *.rar *.pak)'))
+  types=tr_msg('Моды (*.zip *.7z *.rar *.pak)')
+  if self.game:types+=';;SPF (mod.ini *.spf.ini)'
+  f,_=QFileDialog.getOpenFileName(self,tr_msg('Добавить мод'),str(DOWNLOADS),types)
   if f:self.importfile(P(f))
  def importfile(self,f,prepare=False):
   game=self.game;d=QDialog(self);d.setMinimumWidth(495);d.setWindowTitle(tr_msg('Установка мода'));l=stack(d,20,11)
@@ -477,31 +483,40 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if prepare:return folder,value
   self.unpackmod(f,folder,value,game)
  def unpackmod(self,f,folder,value,game,origin=''):
-  self.pending_imports.append((f,folder,value,game,origin))
+  policy=self.prefs.get('downloadPolicy','keep')
+  self.pending_imports.append((f,folder,value,game,origin,policy))
   if self.worker is None:self.next_import()
  def next_import(self):
   if self.worker is not None:
    self.worker.wait();self.worker.deleteLater();self.worker=None
   if not self.pending_imports:return
-  f,folder,value,game,origin=self.pending_imports.pop(0)
+  f,folder,value,game,origin,policy=self.pending_imports.pop(0)
   def import_with_source():
+   stamp=downloads.identity(f,DOWNLOADS) if policy in ('removed','delete') else None
    path=install(f,folder,value,game)
-   cards=list(path.rglob('*.pak.disabled')) if game else [path]
+   cards=silver_packages(path) if game else [path]
    try:values=mod_sources.discover(path,origin)
    except (ValueError,OSError):values={'author':'','url':'','resource':''}
-   return path,cards,values
+   warning=''
+   if stamp and cards:
+    try:downloads.finish(f,DOWNLOADS,stamp,policy)
+    except (OSError,ValueError) as error:warning=str(error)
+   return path,cards,values,warning
   self.worker=Work(import_with_source)
   self.worker.result.connect(self.installed);self.worker.finished.connect(self.next_import)
   self.worker.start();self.hint.setText(tr_msg('Распаковка…'))
  def installed(self,result):
   self.hint.setText('TEST' if SANDBOX else '' if self.registered else tr_msg('Клавиши заняты'))
   if isinstance(result,Exception):return alarm(self,result)
-  result,cards,values=result
+  result,cards,values,warning=result
+  if warning:
+   alarm(self,ui_pair('Mod installed. Download cleanup failed.','Мод установлен. Не удалось очистить загрузку.')+'\n'+warning)
   if cards:
    for card in cards:self.prefs.setdefault('modSources',{})[mod_sources.source_key(card)]=values.copy()
    dump(PREF,self.prefs)
    if not values['url']:mod_sources.source_dialog(self,cards[0],values)
-  self.change(int(result.is_relative_to(SP)));self.refresh(next(result.rglob('*.pak.disabled'),result) if self.game else result);self.status.setText(tr_msg('Добавлено. Выбери мод и нажми «Включить».'))
+  self.change(int(result.is_relative_to(SP)),cards[0] if cards else result)
+  self.status.setText(tr_msg('Добавлено. Выбери мод и нажми «Включить».'))
   if not self.pending_imports and not self.game and result.parent!=WU and self.prefs.get('inspectMods',True) and not self.updating and not self.validating() and not running(0):
    import releases
    if releases.version(releases.local(releases.FIX))>=(4,0,1):
@@ -515,12 +530,13 @@ class Main(Chrome,ReleaseUI,QMainWindow):
  def validating(self):
   return hasattr(self,'checkmod') and self.checkmod.isRunning()
  def listfiles(self):
-  clear(self.dl);l=self.dl;r=row(l);label(r,tr_msg('Загрузки'),'title',False,1);btn(r,tr_msg('Открыть папку'),partial(shell,DOWNLOADS));btn(r,tr_msg('Из файла'),self.add)
+  clear(self.dl);l=self.dl;r=row(l);label(r,tr_msg('Загрузки'),'title',False,1)
+  iconbtn(r,'settings',ui_pair('Download settings','Настройки загрузок'),lambda:downloads.options(self,DOWNLOADS))
+  btn(r,tr_msg('Открыть папку'),partial(shell,DOWNLOADS));btn(r,tr_msg('Из файла'),self.add)
 
   a=area(l)
-  for f in sorted(DOWNLOADS.iterdir(),key=lambda f:-f.stat().st_mtime):
-   if f.suffix.lower() not in ('.rar','.zip','.7z','.pak'):continue
-   hl=row(a);label(hl,f.name,'strong',True,1);label(hl,f'{f.stat().st_size/1e6:.1f} MB','dim');btn(hl,tr_msg('Установить'),partial(self.importfile,f))
+  for f,info in downloads.files(DOWNLOADS):
+   hl=row(a);label(hl,f.name,'strong',True,1);label(hl,f'{info.st_size/1e6:.1f} MB','dim');btn(hl,tr_msg('Установить'),partial(self.importfile,f))
   if not a.count():label(a,tr_msg('Здесь появятся скачанные архивы'),'dim')
   a.addStretch()
  def catalog(self,i):
@@ -555,7 +571,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if u.scheme()=='https':QDesktopServices.openUrl(u)
  def download(self,req):
   name=P(req.suggestedFileName()).name
-  if P(name).suffix.lower() not in ('.rar','.zip','.7z','.pak') or os.path.isreserved(name) or ':' in name:
+  if P(name).suffix.lower() not in downloads.EXTENSIONS or os.path.isreserved(name) or ':' in name:
    self.note.setText(tr_msg('Разрешены только ZIP, 7z, RAR и PAK. Программа не запускает файлы с сайта.'));req.cancel();return
   target=self.importfile(P(name),True)
   if not target:req.cancel();return
@@ -670,6 +686,14 @@ if __name__=='__main__':
   win.enableTray();win.show()
   win.retention=QTimer(win);win.retention.timeout.connect(lambda:recovery.scheduled(win))
   win.retention.start(3600000);QTimer.singleShot(4000,lambda:recovery.scheduled(win))
+  if not SANDBOX:
+   def maintain_previews():
+    import compare
+    if compare.jobs or win.jobs_busy():QTimer.singleShot(30000,maintain_previews)
+    else:
+     import threading
+     threading.Thread(target=compare.preview_worker.worker,daemon=True).start()
+   QTimer.singleShot(60000,maintain_previews)
   if not win.prefs.get('setupDone'):QTimer.singleShot(100,win.setup_ui)
   elif win.prefs.get('checkOnOpen',True):QTimer.singleShot(350,win.scan_releases)
  sys.exit(app.exec())

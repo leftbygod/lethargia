@@ -130,6 +130,127 @@ endif"""
                     (mod.parent / 'README.txt').write_text(f'Press {key} to open or close the menu.')
                     self.assertEqual([row[:2] for row in library.silver_keys(mod)], [(0, key)])
 
+    def test_silver_held_menu_keys(self):
+        names = [b'IsInputKeyDown', b'PanelShown', b'OnButtonClickedEvent', b'F4', b'Slash', b'F1']
+        header = struct.pack('<IIQ', len(names), sum(map(len, names)), 0xc1640000)
+        header += bytes(8 * len(names)) + b''.join(struct.pack('>H', len(n)) for n in names)
+        data = header + b''.join(names)
+        for index in (3, 4):
+            data += b'\x1c....\x2f....\x20\0\0\0\x21' + struct.pack('<II', index, 0) + b'\x30\x16'
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = Path(tmp).resolve() / 'outfit.pak.disabled'
+            mod.touch()
+            mod.with_name('outfit.ucas').write_bytes(data)
+            with patch.object(library, 'SP', mod.parent):
+                self.assertEqual([row[:2] for row in library.silver_keys(mod)], [(0, 'F4'), (0, '/')])
+
+    def test_silver_large_mesh_and_streamed_color(self):
+        vertices = 725082
+        data = b'\x04\x04\0\0\0' + struct.pack('<I', 300) + bytes(1200)
+        data += struct.pack('<4I', 12, vertices, 12, vertices) + bytes(12 * vertices)
+        self.assertEqual(next(modelcover.silver_meshes(data))[0], vertices)
+        header = b'/T_Test_Skin01_A_D\0' + struct.pack('<4I', 2048, 2048, 1, 8)
+        header += b'PF_DXT5\0' + struct.pack('<5I', 1, 11, 0, 1024, 1024)
+        chunks = {(b'key', 1): (0, len(header)), (b'key', 2): (len(header), 1024**2)}
+        textures, _ = modelcover.silver_textures(header + bytes(1024**2), chunks)
+        self.assertEqual(textures[b't_test_skin01_a_d'], (len(header), 3, 1024, 1024))
+
+    def test_silver_alternative_outfits(self):
+        names = [b'SetMaterial', b'OnButtonClickedEvent', b'Cloth']
+        data = struct.pack('<IIQ', len(names), sum(map(len, names)), 0xc1640000)
+        data += bytes(8 * len(names)) + b''.join(struct.pack('>H', len(n)) for n in names)
+        data += b''.join(names)
+        def assign(slot):
+            return b'\x1b' + bytes(8) + b'\x1d' + struct.pack('<I', slot) + b'\x01' + struct.pack('<II', 1, 2)
+        data += assign(0) + assign(1) + bytes(300) + assign(0) + assign(2)
+        chunks = {(b'widget', 1): (0, len(data))}
+        sections = [(0, 0, 30), (1, 30, 30), (2, 60, 30)]
+        self.assertEqual(modelcover.silver_outfit(data, chunks, sections), {0, 1})
+        self.assertIsNone(modelcover.silver_outfit(data, chunks, sections + [(3, 90, 30)]))
+
+    def test_spf_import_and_toggle(self):
+        manifest = """[Mod]
+format=1
+id=test
+name=Demo
+[TargetBody]
+meshes=
+    /Game/Characters/SK_Demo_Body01,
+    /Game/Characters/SK_Demo_Body02
+[ToggleGroupCoat]
+key=NumPad3
+modifier=Alt
+label=Coat
+default=1
+state.0.label=On
+state.1.label=Off
+state.1.hide=2, 4
+[ParameterWidth]
+public=true
+variable=$width
+label=Width
+min=0
+max=1
+[KeyWidth]
+key=Ctrl+F8
+trigger=cycle
+$width=0, 1
+[ActionUnsafe]
+code=
+    [KeyFake]
+    key=F2
+[ParameterPrivate]
+public=false
+label=Hidden
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            root = home / 'SP'
+            root.mkdir()
+            archive = home / 'test.zip'
+            with zipfile.ZipFile(archive, 'w') as z:
+                z.writestr('folder/model.pak', b'')
+                z.writestr('folder/mod.ini', manifest)
+                z.writestr('folder/ignored.ini', '[KeyFake]\nkey=F1')
+                z.writestr('folder/script.py', 'raise AssertionError()')
+            with patch.multiple(library, SP=root, BASE=home), patch.multiple(importer, SP=root, BASE=home):
+                folder = importer.install(archive, root, 'Sample', 1)
+                package, = library.silver_packages(folder)
+                config = package.with_name('mod.ini.disabled')
+                self.assertEqual(config.read_text(), manifest)
+                self.assertFalse((package.parent / 'script.py').exists())
+                self.assertFalse((package.parent / 'ignored.ini').exists())
+                self.assertEqual(library.spf.preview_targets(config),
+                                 ({b'sk_demo_body01', b'sk_demo_body02'}, {2, 4}))
+                keys = library.info(package)[1]
+                self.assertEqual([row[1] for row in keys if row[0] == 2], ['Alt + Num 3', 'Ctrl + F8'])
+                self.assertIn('On / Off', keys[0][2])
+                self.assertEqual(len(keys), 3)
+                enabled = library.switch(package)
+                self.assertTrue(enabled.is_file())
+                self.assertTrue((enabled.parent / 'mod.ini').is_file())
+                with patch.object(library, 'running', return_value=False):
+                    self.assertEqual(library.undo(), package)
+                self.assertTrue(config.is_file())
+
+    def test_spf_flat_and_ambiguous_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / 'outfits'
+            folder.mkdir()
+            a, b = folder / 'a.pak', folder / 'b.pak'
+            a.touch()
+            b.touch()
+            shared, flat = folder / 'mod.ini', folder / 'a.spf.ini'
+            shared.write_text('[Mod]\nid=common\n[KeyMenu]\nkey=F4')
+            flat.write_text('[Mod]\nid=one\n[ToggleGroupItem]\nkey=Shift+Slash\nlabel=Item')
+            with patch.object(library, 'SP', root):
+                self.assertEqual(library.silver_packages(root), [a, b, shared])
+                self.assertEqual(library.spf_config(a), flat)
+                self.assertIsNone(library.spf_config(b))
+                self.assertEqual(library.info(a)[1][0][1], 'Shift + /')
+                self.assertEqual(library.info(shared)[1][0][1], 'F4')
+
     def test_silver_mesh_roles(self):
         data = bytearray(4096)
         for offset, part in [(0, b'Hair01'), (1024, b'Body01'), (2048, b'Face01')]:

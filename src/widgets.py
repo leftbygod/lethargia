@@ -357,6 +357,7 @@ def key_widget(layout,owner,parent,p,key,text,file,src,compact=False):
   b=label(layout,key,'key' if compact else 'strong',True)
   b.setTextInteractionFlags(Qt.TextSelectableByMouse)
   tip=ui_pair('Bind in game with Alt + Map Button.','Назначь в игре через Alt и Map Button.') if key=='Map Button' else ui_pair('Read only. Defined by the mod.','Только просмотр. Задано автором мода.')
+  if src.startswith('SPF ·'):tip=ui_pair('SPF declaration. Read only.','Настройка SPF. Только просмотр.')
   b.setToolTip(tip+'\n'+file+'\n'+src)
  if compact:b.setMaximumWidth(169)
  return b

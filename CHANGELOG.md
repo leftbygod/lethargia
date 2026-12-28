@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5
+
+- Show cached previews immediately in both games. Render color first, with monochrome on demand or as a fallback. Run Silver Palace model and hotkey scans in a low-priority process and clean up obsolete generated previews after seven days.
+
+- Choose how Downloads handles successfully installed archives in both games. Keep them, delete them permanently, or move them to Removed mods. Existing downloads can be selected for recovery storage separately.
+- Read Silver Palace Framework v1 mod declarations and display hotkeys, toggle states and public settings. Support paired PAK and INI files and standalone configurations.
+- Improved Silver Palace body selection, outfit visibility and texture matching. Show a monochrome preview when too few color textures are available.
+
 ## 0.1.4
 
 - Select **Without mods** to launch either game directly from its configured folder.
