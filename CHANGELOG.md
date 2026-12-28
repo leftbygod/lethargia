@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- WuWa previews now retry after a mod folder is renamed, ignore empty cache entries and respect the order of diffuse texture bindings.
+- Silver Palace previews support larger meshes and combine compatible body, hair and face geometry. Missing face geometry can come from another mod in the same character group with a matching skeleton.
+- Improved Silver Palace menu key detection, including bracket keys and panel shortcuts.
+
 ## 0.1.2
 
 - Fixed WuWa color previews for mods updated by WuWa Mod Fixer. Lethargia now reads dHash texture bindings and resolves namespaced resources in separate INI files.

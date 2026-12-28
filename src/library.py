@@ -177,13 +177,15 @@ def inis(p):
    if f.lower().endswith('.ini') and f.lower()!='desktop.ini' and not f.upper().startswith('DISABLED') and not q.lstat().st_file_attributes&1024 and q.stat().st_size<15_000_000:yield q
 LABEL={'cuffs':tr_msg('Мех на рукавах'),'ear':tr_msg('Уши'),'cloth':tr_msg('Одежда'),'shoe':tr_msg('Обувь'),'leg':tr_msg('Ноги'),'hand':tr_msg('Руки'),'head':tr_msg('Голова'),'face':tr_msg('Лицо'),'cloak':tr_msg('Плащ'),'neck':tr_msg('Шея'),'haircolor':tr_msg('Цвет волос'),'bracelet':tr_msg('Браслет'),'help':tr_msg('Подсказка'),'shoes':tr_msg('Обувь'),'xiezi':tr_msg('Обувь'),'siwa':tr_msg('Чулки'),'glasses':tr_msg('Очки'),'toushi':tr_msg('Головной убор'),'hair':tr_msg('Волосы'),'hat':tr_msg('Шляпа'),'dress':tr_msg('Платье'),'stockings':tr_msg('Чулки'),'skirt':tr_msg('Юбка'),'mask':tr_msg('Маска'),'qunbai':tr_msg('Подол'),'bozi':tr_msg('Шея'),'jiaohuan':tr_msg('Смена варианта'),'ears':tr_msg('Ушки')}
 
-_SP_KEY=r'(?:(?:ctrl|control|shift|alt)\s*\+\s*){0,3}(?:[/\\;.,]|[0-9]\s*[-–—]\s*[0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Num(?:pad)?\s*[0-9]|[A-Z0-9]|Tab|Space|Home|End|Insert|Delete|Backspace|Enter|Up|Down|Left|Right|Esc|Mouse[1-5])'
+_SP_KEY=r'(?:(?:ctrl|control|shift|alt)\s*\+\s*){0,3}(?:[/\\;.,\[\]]|[0-9]\s*[-–—]\s*[0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Num(?:pad)?\s*[0-9]|[A-Z0-9]|Tab|Space|Home|End|Insert|Delete|Backspace|Enter|Up|Down|Left|Right|Esc|Mouse[1-5])'
 def silver_keys(p):
  keys=[];seen=set()
  base=p.with_suffix('') if p.name.lower().endswith('.disabled') else p
  def add(key,action,source,example,panel=False):
   if not isinstance(key,str) or not isinstance(action,str):return
-  key=key.strip(' []');action=action.strip(' *#-:[]\t')
+  key=key.strip()
+  if key.startswith('[') and key.endswith(']') and len(key)>2:key=key[1:-1].strip()
+  action=action.strip(' *#-:[]\t')
   if not action or len(action)>72 or not re.search(r'[^\W\d_]',action):return
   if not panel:
    if not re.fullmatch(_SP_KEY,key,re.I):return
@@ -201,9 +203,12 @@ def silver_keys(p):
   for raw in text.splitlines()[:1000]:
    if len(raw)>2048:continue
    line=raw.strip(' *#•\t-')
-   hint=re.search(r'''(?i)\bpress\s+["'\x60\[]?('''+_SP_KEY+r''')["'\x60\]]?\s+to\s+(?:open|toggle|show)\b.{0,32}\b(?:menu|panel|wardrobe)\b''',line)
+   hint=re.search(r'''(?i)\bpress\s+["'\x60\[]?('''+_SP_KEY+r''')["'\x60\]]?\s+to\s+(?:open|toggle|show|close)\b.{0,32}\b(?:menu|panel|wardrobe)\b''',line)
    if hint:
     add(hint[1].upper(),tr_msg('Панель мода'),source,raw,True);continue
+   key_line=re.fullmatch(r'''(?i)(?:hotkey|key|toggle key)\s*[:=]?\s*["'\x60]?('''+_SP_KEY+r''')["'\x60]?''',line)
+   if key_line:
+    add(key_line[1], 'Mod key' if EN else 'Клавиша мода',source,raw);continue
    for m in re.finditer(r'(?i)(?:^|[,;.!]\s*)(?:and\s+)?([^.,;!?()\[\]]{1,72}?)\s*[\[(]('+_SP_KEY+r')[\])]',line):
     if explicit or m[2].isupper() or m[2][0].isdigit():add(m[2],m[1],source,raw)
    m=re.fullmatch(r'(?i)(?:press\s+)?\[?('+_SP_KEY+r')\]?\s*(?::|=|[-–—]|\s+to\s+)\s*(.{1,72})',line)
@@ -249,6 +254,8 @@ def silver_keys(p):
     if custom:binding(f,'Map Button [ None ]')
     else:
      for key,is_menu in found:
+      if is_menu:
+       keys[:]=[row for row in keys if row[1]!=key or row[0]==0]
       if not any(row[1]==key for row in keys):
        action=tr_msg('Панель мода') if is_menu else ('Mod key' if EN else 'Клавиша мода')
        add(key,action,f,'Blueprint / WasInputKeyJustPressed',is_menu)
@@ -281,7 +288,7 @@ def _silver_input(f,stamp,tocstamp):
    if end>start+length:return
    table.append(b[cur:end].decode('ascii','ignore'));cur=end
   if cur!=start+length:return
-  panel=any(re.search(r'(?i)toggle_?(menu|panel|ui)|open_?(menu|panel)',n) for n in table)
+  panel=any(re.search(r'(?i)toggle_?(menu|panel|ui)|open_?(menu|panel)|request_?close_?panel',n) for n in table)
   local=[]
   # Key struct with a literal FName argument, not every name in the table.
   for m in re.finditer(rb'\x1c....\x2f....\x20\0\0\0\x21(....)\0\0\0\0\x30\x16',b[cur:],re.S):

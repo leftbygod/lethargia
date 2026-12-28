@@ -1,4 +1,5 @@
 """Install and render an original two-material test mesh in a disposable library."""
+import json
 import struct
 import tempfile
 import unittest
@@ -84,6 +85,61 @@ endif"""
         self.assertEqual(chosen, {'resourcesecond'})
         self.assertEqual(modelcover.material_hint(Path('01.dds'), ['resourcetexturecomponents-3_t_a0123456']), 'components-3 t=a0123456')
 
+    def test_switch_during_render_and_empty_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            mod = home / 'mods' / 'character' / 'outfit'
+            mod.mkdir(parents=True)
+            (mod / 'mod.ini').write_text('[Constants]')
+            disabled = mod.with_name('DISABLED_outfit')
+            with patch.multiple(modelcover, BASE=home, WU=home / 'mods'):
+                calls = []
+                def render(path, color, stamp):
+                    calls.append(path)
+                    if path == mod:
+                        mod.rename(disabled)
+                        return None
+                    image = home / 'covers' / 'models' / ('a' * 64 + '-color.png')
+                    image.parent.mkdir(parents=True, exist_ok=True)
+                    image.write_bytes(b'\x89PNG\r\n\x1a\npreview')
+                    return image
+                with patch.object(modelcover, 'build_wuwa', side_effect=render):
+                    image = modelcover.build(mod, True)
+                    self.assertEqual(calls, [mod, disabled])
+                    record = next(image.parent.glob('*.json'))
+                    cache = json.loads(record.read_text())
+                    self.assertEqual(cache['name'], image.name)
+                    cache['name'] = ''
+                    record.write_text(json.dumps(cache))
+                    self.assertEqual(modelcover.build(disabled, True), image)
+                    self.assertEqual(calls, [mod, disabled, disabled])
+                    self.assertEqual(modelcover.build(disabled, True), image)
+                    self.assertEqual(len(calls), 3)
+                with patch.object(modelcover, 'build_wuwa', return_value=None):
+                    self.assertIsNone(modelcover.build(disabled, False))
+                    self.assertEqual(list(image.parent.glob('*.json')), [record])
+
+    def test_silver_menu_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            mod = home / 'outfit' / 'outfit.pak.disabled'
+            mod.parent.mkdir()
+            mod.touch()
+            with patch.object(library, 'SP', home):
+                for key in ('[', ']', 'F7', '/'):
+                    (mod.parent / 'README.txt').write_text(f'Press {key} to open or close the menu.')
+                    self.assertEqual([row[:2] for row in library.silver_keys(mod)], [(0, key)])
+
+    def test_silver_mesh_roles(self):
+        data = bytearray(4096)
+        for offset, part in [(0, b'Hair01'), (1024, b'Body01'), (2048, b'Face01')]:
+            header = b'/Game/Characters/SK_Test_' + part + b'/Game/Characters/SK_Test_Skeleton'
+            data[offset:offset+len(header)] = header
+        chunks = {(bytes([i]), 1): (i * 1024, 1024) for i in range(3)}
+        parts = modelcover.silver_parts(data, chunks)
+        self.assertEqual([v[0] for v in parts.values()], [b'hair', b'body', b'face'])
+        self.assertEqual({v[1] for v in parts.values()}, {b'sk_test_skeleton'})
+
     def test_internal_only(self):
         index = {Path('a.buf'): 'inside'}
         self.assertEqual(modelcover.asset_lookup(index,Path('meta'),'../a.buf'),'inside')
@@ -108,6 +164,17 @@ endif"""
                 self.assertTrue(color and gray)
                 self.assertEqual(color,modelcover.build(mod,True))
                 renders.append((color.read_bytes(),gray.read_bytes()))
+                if not variant:
+                    ini = next(mod.rglob('starter.ini'))
+                    data = ini.read_text(encoding='utf8')
+                    data = data.replace('ps-t3 = ref ResourceA', r"""ps-t3 = ref ResourceB
+ps-t[Filter_C0_D_12345678] = ref ResourceB
+ps-t3 = ref ResourceA""")
+                    data = data.replace('ps-t3 = ref ResourceB\ndrawindexed', r"""ps-t3 = ref ResourceA
+Resource\RabbitFX\Diffuse = ref ResourceB
+drawindexed""")
+                    ini.write_text(data, encoding='utf8')
+                    self.assertEqual(modelcover.build(mod, True).read_bytes(), renders[0][0])
                 img=QImage(str(color))
                 self.assertGreater(img.pixelColor(300,1000).blue(),img.pixelColor(300,1000).red())
                 self.assertGreater(img.pixelColor(950,1000).red(),img.pixelColor(950,1000).blue())
