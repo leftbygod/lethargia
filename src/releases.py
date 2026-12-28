@@ -16,6 +16,9 @@ def local(name):
  try:return installed(name)
  except FileNotFoundError:return '0.0'
 def display(name):
+ if name=='Aurora' and loader_root(1)!=AUR.parent:
+  try:return json.loads(read(loader_root(1)/'manifest.json'))['version'].lstrip('v')
+  except (OSError,ValueError,TypeError,KeyError,AttributeError):return '—'
  v=local(name)
  return '—' if v=='0.0' else v
 def installed(name):
@@ -40,7 +43,9 @@ def remote(name):
 def check():
  updates=[];errors=[]
  with concurrent.futures.ThreadPoolExecutor(3) as pool:
-  jobs={name:pool.submit(remote,name) for name in repos if {'Aurora':AUR,'XXMI':XX/'Resources/Bin/XXMI Launcher.exe',FIX:FIXDIR/'manifest.json'}[name].is_file()}
+  data=prefs()
+  managed=[FIX]+[name for i,name in enumerate(('XXMI','Aurora')) if not data.get(LOADER_KEYS[i])]
+  jobs={name:pool.submit(remote,name) for name in managed if {'Aurora':AUR,'XXMI':XX/'Resources/Bin/XXMI Launcher.exe',FIX:FIXDIR/'manifest.json'}[name].is_file()}
   for name,job in jobs.items():
    try:
     info=job.result()

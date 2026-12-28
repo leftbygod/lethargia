@@ -432,33 +432,84 @@ def switch(p):
   raise
  meta['status']='done';dump(record,meta)
  return plan[-1][1]
-def play_ready(game,data):
+LOADER_KEYS=('xxmiPath','auroraPath')
+LOADER_EXES=('Resources/Bin/XXMI Launcher.exe','Aurora.exe')
+XX_CONFIG='XXMI Launcher Config.json'
+
+def loader_root(game,data=None):
+ data=prefs() if data is None else data
+ raw=data.get(LOADER_KEYS[game])
+ if not raw:return AUR.parent if game else XX
+ root=P(raw)
+ if not root.is_absolute():raise ValueError(str(root))
+ return root
+
+def wwmi_dir(root,config=None):
+ if config is None:config=json.loads(read(root/XX_CONFIG))
+ imp=config['Importers']['WWMI']['Importer']
+ folder=root/(imp.get('importer_folder') or 'WWMI')
+ if not all((folder/f).is_file() for f in ('d3d11.dll','Core/WWMI/WuWa-Model-Importer.ini')):
+  raise ValueError('WWMI: '+str(folder))
+ return folder.resolve()
+
+def game_exe(game):
+ return SIL/'SilverPalaceClient.exe' if game else WIN/'Client-Win64-Shipping.exe'
+
+def play_ready(game,data,clean=False):
  if SANDBOX:return False
  try:
   raw=data.get('silverPath' if game else 'wuPath')
   if not raw or not P(raw).is_absolute():return False
-  if game:
-   return P(raw)==SIL and (SIL/'SilverPalaceClient.exe').is_file() and AUR.is_file() and CFG.is_file() and SPLINK.resolve()==SP
-  return (P(raw)/'Client/Binaries/Win64')==WIN and (WIN/'Client-Win64-Shipping.exe').is_file() and (XX/'WWMI/Mods').resolve()==WU and all((XX/f).is_file() for f in ('Resources/Bin/XXMI Launcher.exe','XXMI Launcher Config.json','WWMI/d3d11.dll','WWMI/Core/WWMI/WuWa-Model-Importer.ini'))
- except (ValueError,OSError,RuntimeError,TypeError):return False
-def launch(game):
+  if (P(raw) if game else P(raw)/'Client/Binaries/Win64')!=(SIL if game else WIN):return False
+  if not game_exe(game).is_file():return False
+  if clean:return True
+  root=loader_root(game,data)
+  if not (root/LOADER_EXES[game]).is_file():return False
+  if game:return CFG.is_file() and SPLINK.resolve()==SP and SP.is_dir()
+  return (wwmi_dir(root)/'Mods').resolve()==WU and WU.is_dir()
+ except (ValueError,OSError,RuntimeError,TypeError,KeyError,AttributeError):return False
+
+def launch(game,clean=False):
  if SANDBOX:raise ValueError('Test profile' if EN else 'Тестовый профиль')
  if running(game):raise ValueError(tr_msg('Игра уже запущена'))
+ exe=game_exe(game)
+ if not exe.is_file():raise ValueError(str(exe))
+ if not game and any((WIN/x).exists() for x in ('overtone.settings.json','wwmi_dx12.addon64','dxgi.dll','d3d11.dll')):
+  raise ValueError(tr_msg('В папке игры найден дополнительный загрузчик. Проверь DX12.'))
+ if clean:
+  if not game:
+   folder=WIN.parents[2]
+   if (folder/'Wuthering Waves.exe').is_file():exe=folder/'Wuthering Waves.exe'
+  return exe,[],exe.parent
+ root=loader_root(game)
  if game:
   if SPLINK.resolve()!=SP:raise ValueError(tr_msg('Папка AuroraMods не связана с библиотекой'))
-  config=json.loads(CFG.read_text(encoding='utf-8-sig'))
-  if config.get('selected_game')!='sp' or P(config['games']['sp']['game_path'])!=SIL:raise ValueError(tr_msg('Проверь профиль Silver Palace в Aurora'))
-  return AUR,['--quick-start','--skip-update-check'],AUR.parent
- if any((WIN/x).exists() for x in ('overtone.settings.json','wwmi_dx12.addon64','dxgi.dll')):raise ValueError(tr_msg('В папке игры найден дополнительный загрузчик. Проверь DX12.'))
- config=json.loads(read(XX/'XXMI Launcher Config.json'))
- if P(config['Importers']['WWMI']['Importer']['importer_folder'])!=XX/'WWMI' or (XX/'WWMI/Mods').resolve()!=WU:raise ValueError(tr_msg('XXMI использует другую библиотеку'))
- return XX/'Resources/Bin/XXMI Launcher.exe',['--nogui','--xxmi','WWMI'],XX
-def start(game):
- exe,args,cwd=launch(game)
- if not exe.exists():raise ValueError(str(exe))
- result=ctypes.windll.shell32.ShellExecuteW(None,'open',str(exe),' '.join(args),str(cwd),0)
+  config=json.loads(read(CFG))
+  aurora=root/LOADER_EXES[game]
+  if config.get('selected_game')!='sp' or P(config['games']['sp']['game_path'])!=SIL or P(config.get('app_location') or aurora)!=aurora:
+   raise ValueError(tr_msg('Проверь профиль Silver Palace в Aurora'))
+  return aurora,['--quick-start','--skip-update-check'],root
+ config=json.loads(read(root/XX_CONFIG))
+ imp=config['Importers']['WWMI']['Importer']
+ folder=WIN.parents[2]
+ if P(imp.get('game_folder') or '.') not in (folder,folder.parent if folder.name.lower()=='wuthering waves game' else folder):
+  raise ValueError('Check the game folder in XXMI' if EN else 'Проверь папку игры в XXMI')
+ if (wwmi_dir(root,config)/'Mods').resolve()!=WU:raise ValueError(tr_msg('XXMI использует другую библиотеку'))
+ return root/LOADER_EXES[game],['--nogui','--xxmi','WWMI'],root
+
+def open_app(exe,args,cwd):
+ if SANDBOX:raise ValueError('Test profile' if EN else 'Тестовый профиль')
+ if not exe.is_file():raise ValueError(str(exe))
+ result=ctypes.windll.shell32.ShellExecuteW(None,'open',str(exe),' '.join(args) or None,str(cwd),0)
  if result==5:raise ValueError(tr_msg('Windows не дала разрешение на запуск.'))
  if result<=32:raise OSError(tr_msg('Windows не запустила приложение. Код ')+str(result))
+
+def start(game,clean=False):
+ open_app(*launch(game,clean))
+
+def open_loader(game,root):
+ open_app(root/LOADER_EXES[game],[],root)
+
 def setup_sp():
  if not (SIL/'SilverPalaceClient.exe').exists():raise ValueError(tr_msg('Нет игры'))
  if not CFG.exists():dump(CFG,{'selected_game':'sp','games':{'sp':{'game_path':str(SIL),'launcher_path':str(SIL.parent/'Launcher.exe')}},'app_location':str(AUR)})
@@ -496,7 +547,8 @@ def undo():
 def engine_versions():
  xxmi=wwmi='—'
  try:
-  path=str(XX/'WWMI/d3d11.dll')
+  folder=wwmi_dir(loader_root(0))
+  path=str(folder/'d3d11.dll')
   dll=ctypes.windll.version
   size=dll.GetFileVersionInfoSizeW(path,None)
   if size:
@@ -506,9 +558,9 @@ def engine_versions():
     if fields[0]==0xFEEF04BD:
      nums=[fields[2]>>16,fields[2]&65535,fields[3]>>16,fields[3]&65535]
      xxmi='.'.join(map(str,nums if nums[-1] else nums[:3]))
- except (ValueError,OSError):pass
+ except (ValueError,OSError,KeyError,TypeError,AttributeError):return xxmi,wwmi
  try:
-  ini=read(XX/'WWMI/Core/WWMI/WuWa-Model-Importer.ini')
+  ini=read(folder/'Core/WWMI/WuWa-Model-Importer.ini')
   m=re.search(r'(?im)^\s*data\s*=\s*"WWMI\s+(\d+\.\d+\.\d+)',ini)
   if m:wwmi=m[1]
  except OSError:pass

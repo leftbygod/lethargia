@@ -136,6 +136,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.map_overlay.hide()
   self.games.setCurrentIndex(i);self.game=i;self.g=self.p=None;self.overlay.hide();self.search.clear();self.filter=0
   self.fixbtn.setVisible(i==0)
+  self.barTop.clean.setChecked(False)
   self.mode.clear();self.mode.addItems(['Aurora'] if i else ['DX11, XXMI',tr_msg('DX12, Позже')])
   if not i:self.mode.model().item(1).setEnabled(False)
   self.refresh();self.showpage(0)
@@ -168,10 +169,24 @@ class Main(Chrome,ReleaseUI,QMainWindow):
  def fav(self,g):return str(g[1]/g[0]) in self.prefs['favorites']
  def star(self,g):
   f=self.prefs['favorites'];v=str(g[1]/g[0]);f.remove(v) if v in f else f.append(v);dump(PREF,self.prefs);self.render();self.detail.fill(g,self.p);QTimer.singleShot(0,self.scrollto)
+ def sync_libraries(self):
+  global WU,SP
+  WU=P(self.prefs.get('wu',str(BASE/'Mods/WuWa')))
+  SP=P(self.prefs.get('sp',str(BASE/'Mods/SilverPalace')))
+  for name in ('library','widgets','importer','compare','profiles_ui','fixer_ui','menu_maker','modelcover','flatui','releases','setup_ui'):
+   if name in sys.modules:
+    sys.modules[name].WU=WU;sys.modules[name].SP=SP
  def sync_play(self):
-  ready=play_ready(self.game,self.prefs)
+  clean=self.barTop.clean.isChecked()
+  self.mode.setEnabled(not clean)
+  self.barTop.clean.setEnabled(self.games.isEnabled() and not self.updating)
+  ready=play_ready(self.game,self.prefs,clean)
   self.play.setEnabled(ready and self.games.isEnabled() and not self.updating and self.mode.currentIndex()==0)
-  self.play.setToolTip(('Game launch is disabled in this test profile.' if EN else 'Запуск отключён в тестовом профиле.') if SANDBOX else '' if ready else ('Open Settings → Installation to connect the game and its loader.' if EN else 'Подключи игру и загрузчик в разделе «Настройки → Установка».'))
+  tip=''
+  if SANDBOX:tip='Game launch is disabled in this test profile.' if EN else 'Запуск отключён в тестовом профиле.'
+  elif not ready and clean:tip='Select the game folder in Settings → Installation.' if EN else 'Укажи папку игры в разделе «Настройки → Установка».'
+  elif not ready:tip='Open Settings → Installation to connect the game and its loader.' if EN else 'Подключи игру и загрузчик в разделе «Настройки → Установка».'
+  self.play.setToolTip(tip)
  def refresh(self,want=None):
   self.sync_play()
   want=want or self.p;self.groups=scan(self.game)
@@ -246,15 +261,17 @@ class Main(Chrome,ReleaseUI,QMainWindow):
    self.refresh()
    if self.mode.currentIndex()!=0:return
    if not self.play.isEnabled():return
-   if any(self.conflict(g) for g in self.groups) and QMessageBox.question(self,tr_msg('Конфликт модов'),tr_msg('В одной группе включены несколько скинов. Запустить как есть?'))!=QMessageBox.Yes:return
-   start(self.game);self.play.setEnabled(False);self.games.setEnabled(False);self.play.setText(tr_msg('Запуск…'));self.deadline=time.monotonic()+120;QTimer.singleShot(2000,self.checkrun)
+   clean=self.barTop.clean.isChecked()
+   if not clean and any(self.conflict(g) for g in self.groups) and QMessageBox.question(self,tr_msg('Конфликт модов'),tr_msg('В одной группе включены несколько скинов. Запустить как есть?'))!=QMessageBox.Yes:return
+   start(self.game,clean);self.play.setEnabled(False);self.games.setEnabled(False);self.barTop.clean.setEnabled(False);self.play.setText(tr_msg('Запуск…'));self.deadline=time.monotonic()+120;QTimer.singleShot(2000,self.checkrun)
   except Exception as e:alarm(self,e)
  def checkrun(self):
   if running(self.game):
    self.deadline=0;self.play.setText(tr_msg('Игра запущена'));QTimer.singleShot(3000,self.checkrun)
   elif time.monotonic()<self.deadline:QTimer.singleShot(2000,self.checkrun)
   else:
-   if self.deadline:self.hint.setText(tr_msg('Запуск не подтверждён. Проверь Steam и журнал загрузчика.'))
+   if self.deadline:
+    self.hint.setText(('Check the game launcher' if EN else 'Проверь лаунчер игры') if self.barTop.clean.isChecked() else tr_msg('Запуск не подтверждён. Проверь Steam и журнал загрузчика.'))
    self.play.setText(tr_msg('Играть'));self.games.setEnabled(True);self.sync_play()
  def setup_ui(self):
   if self.updating or self.checking or self.jobs_busy() or self.validating() or self.worker and self.worker.isRunning():return alarm(self,tr_msg('Дождись завершения проверки'))
@@ -300,7 +317,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   dialog.exec()
   dialog.deleteLater()
  def settings(self):
-  global WU,SP,DOWNLOADS
+  global DOWNLOADS
   import library,widgets,importer,_winapi
   d=QDialog(self);d.setWindowTitle(tr_msg('Настройки'));d.setMinimumWidth(615);l=stack(d,18,8)
   r=row(l);label(r,GAME[self.game],'h2',False,1)
@@ -325,7 +342,9 @@ class Main(Chrome,ReleaseUI,QMainWindow):
    if SANDBOX:return
    if self.game:candidates=[SPLINK.resolve(),BASE/'Mods/SilverPalace']
    else:
-    candidates=[(XX/'WWMI/Mods').resolve(),BASE/'Mods/WuWa']
+    candidates=[WU,BASE/'Mods/WuWa']
+    try:candidates.insert(0,(wwmi_dir(loader_root(0))/'Mods').resolve())
+    except (OSError,ValueError,KeyError,AttributeError,TypeError):pass
     for drive in QDir.drives():
      root=P(drive.absoluteFilePath())
      candidates.extend([root/'XXMI/Mods',root/'XXMI/WWMI/Mods',root/'WWMI/Mods'])
@@ -385,6 +404,8 @@ class Main(Chrome,ReleaseUI,QMainWindow):
     raise ValueError('Choose a separate mod library.' if EN else 'Выбери отдельную папку библиотеки.')
    for p in (root,other):
     if dl.is_relative_to(p) or p.is_relative_to(dl):raise ValueError(tr_msg('Загрузки нужно хранить отдельно от модов'))
+   if not self.game and root!=WU and loader_root(0)!=XX:
+    raise ValueError('Use the Mods folder configured in XXMI.' if EN else 'Используй папку Mods из настроек XXMI.')
    if not self.game and root!=WU and (XX/'WWMI').is_dir():
     link=XX/'WWMI/Mods'
     if not link.is_junction() or link.resolve()!=WU:raise ValueError(tr_msg('Проверь связь XXMI с библиотекой'))
@@ -400,9 +421,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
    self.prefs['language']=lang
    self.prefs.update({k:c.isChecked() for k,c in checks.items()});self.prefs['downloads']=str(dl);self.prefs[['wu','sp'][self.game]]=str(root)
    dump(PREF,self.prefs);DOWNLOADS=dl
-   if self.game:SP=root
-   else:WU=root
-   for mod in [sys.modules[n] for n in ("library","widgets","importer","compare","profiles_ui","fixer_ui","menu_maker","modelcover","flatui","releases","setup_ui") if n in sys.modules]:mod.WU=WU;mod.SP=SP
+   self.sync_libraries()
    if self.browser:self.shield.enabled=self.prefs['shield']
    self.change(self.game)
    notify_saved(self,tr_msg('Настройки сохранены')+('  /  '+tr_msg('Язык изменится после перезапуска') if changed else ''))

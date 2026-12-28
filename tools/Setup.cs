@@ -138,6 +138,7 @@ class Setup : Form
         location.ForeColor = ForeColor;
         location.Text = DefaultPath;
         location.TextChanged += FitPathHeight;
+        location.TextChanged += delegate { ShowAction(); };
         location.GotFocus += delegate { Invalidate(); };
         location.LostFocus += delegate { Invalidate(); };
         Controls.Add(location);
@@ -165,16 +166,21 @@ class Setup : Form
         message.ForeColor = Opaque(0xb5b7c1);
         Controls.Add(message);
         install = Action("Install",328,144,160);
+        ShowAction();
         LayoutForScale(scale);
         AcceptButton = install;
         ActiveControl = install;
         install.Click += async delegate {
+            string folder = location.Text.Trim();
+            bool upgrade = IsInstallation(folder);
+            if (upgrade && MessageBox.Show(this,
+                "Update Lethargia in " + folder + "?\nYour settings and libraries will be kept. Exit Lethargia from the tray first.",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             working = true;
             install.Enabled = browse.Enabled = location.Enabled = false;
             message.Text = "Installing…";
-            string folder = location.Text.Trim();
             try {
-                await Task.Run(() => Deploy(folder, null));
+                await Task.Run(() => Deploy(folder, null, upgrade));
                 Start(folder);
                 working = false;
                 Close();
@@ -185,6 +191,19 @@ class Setup : Form
                 MessageBox.Show(this, ex.Message, Text);
             }
         };
+    }
+
+    static bool IsInstallation(string folder)
+    {
+        try {
+            return File.Exists(Path.Combine(folder,"Lethargia.exe")) &&
+                   File.Exists(Path.Combine(folder,"version.txt"));
+        } catch (ArgumentException) { return false; }
+    }
+
+    void ShowAction()
+    {
+        install.Text = IsInstallation(location.Text.Trim()) ? "Update" : "Install";
     }
 
     void LayoutForScale(float factor)
@@ -374,15 +393,34 @@ class Setup : Form
         else File.Move(source,destination);
     }
 
-    static void Deploy(string folder, string expected)
+    static void Deploy(string folder, string expected, bool upgrade)
     {
         if (folder.Length < 4 || folder[1] != ':' || folder[2] != '\\')
             throw new IOException("Choose an absolute folder path.");
         var root = Path.GetFullPath(folder).TrimEnd('\\');
         CheckPath(root);
-        if (expected == null && Directory.Exists(root) && Directory.GetFileSystemEntries(root).Length != 0)
-            throw new IOException("Choose a new or empty folder.");
         Directory.CreateDirectory(root);
+        using (var guard = new FileStream(Path.Combine(root,".setup.lock"), FileMode.CreateNew,
+                   FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) {
+            if (upgrade) {
+                foreach (var name in Files) {
+                    var path = Path.Combine(root,name);
+                    if ((!File.Exists(path) && !Directory.Exists(path)) ||
+                        (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Incomplete Lethargia installation: " + name);
+                }
+                foreach (var process in Process.GetProcessesByName("Lethargia"))
+                    using (process)
+                        if (String.Equals(process.MainModule.FileName,Path.Combine(root,"Lethargia.exe"),StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("Exit Lethargia from the tray first.");
+            } else if (Directory.GetFileSystemEntries(root).Length != 1)
+                throw new IOException("Choose an empty folder or an existing Lethargia installation.");
+            ReplaceFiles(root,expected,upgrade);
+        }
+    }
+
+    static void ReplaceFiles(string root, string expected, bool upgrade)
+    {
         var stage = Path.Combine(root,".setup-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         var saved = Path.Combine(stage,"previous");
@@ -390,10 +428,12 @@ class Setup : Form
         var replaced = new List<string>();
         try {
             Extract(stage);
-            if (expected != null) {
+            if (upgrade) {
                 var installed = new Version(File.ReadAllText(Path.Combine(root,"version.txt")).Trim());
                 var next = new Version(File.ReadAllText(Path.Combine(stage,"version.txt")).Trim());
-                if (next.ToString() != expected || next <= installed) throw new InvalidDataException();
+                if (expected != null && next.ToString() != expected) throw new InvalidDataException();
+                if (next <= installed)
+                    throw new IOException("Installed version " + installed + " is already up to date.");
             }
             CheckPath(Path.Combine(root,"Engines"));
             Directory.CreateDirectory(Path.Combine(root,"Engines"));
@@ -401,7 +441,7 @@ class Setup : Form
             foreach (var name in Files) {
                 var target = Path.Combine(root,name);
                 if (File.Exists(target) || Directory.Exists(target)) {
-                    if (expected == null || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+                    if (!upgrade || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
                         throw new IOException(target);
                     MoveItem(target,Path.Combine(saved,name));
                     old.Add(name);
@@ -420,6 +460,8 @@ class Setup : Form
             foreach (var name in replaced) MoveItem(Path.Combine(root,name),Path.Combine(stage,name));
             old.Reverse();
             foreach (var name in old) MoveItem(Path.Combine(saved,name),Path.Combine(root,name));
+            // Only the private extraction directory remains after a successful rollback.
+            Directory.Delete(stage,true);
             throw;
         }
         Directory.Delete(Path.Combine(stage,"Engines"));
@@ -456,9 +498,9 @@ class Setup : Form
                     if (!parent.WaitForExit(30000))
                         throw new IOException("Close Lethargia first.");
                 }
-                Deploy(root,args[3]);
+                Deploy(root,args[3],true);
                 Start(root);
-            } else if (args.Length == 2 && args[0] == "--check-install") Deploy(args[1],null);
+            } else if (args.Length == 2 && args[0] == "--check-install") Deploy(args[1],null,false);
             else return 2;
             return 0;
         } catch (Exception ex) {

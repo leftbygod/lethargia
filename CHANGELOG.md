@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- Select **Without mods** to launch either game directly from its configured folder.
+- Auto-detect games and existing XXMI and Aurora installations, including loaders in another Lethargia folder. Browse for custom paths or open the loaders and game launchers from Installation.
+- Run the new installer in an existing Lethargia folder to update in place. The installer preserves user data and backs up the previous application files.
+
 ## 0.1.3
 
 - WuWa previews now retry after a mod folder is renamed, ignore empty cache entries and respect the order of diffuse texture bindings.

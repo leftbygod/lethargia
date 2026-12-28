@@ -26,6 +26,13 @@ class AppUpdate(unittest.TestCase):
         self.assertIsNone(update.select(dict(self.release, draft=True), "0.1.0"))
         self.assertEqual(update.select(self.release, "0.1.0")[0], "0.1.1")
 
+    def test_skip_intermediate_versions(self):
+        asset = dict(self.asset, browser_download_url=self.url.replace("v0.1.1/", "v0.1.10/"))
+        latest = dict(self.release, tag_name="v0.1.10", assets=[asset])
+        self.assertEqual(update.select(latest, "0.1.1")[0], "0.1.10")
+        self.assertEqual(update.select(latest, "0.1.9")[0], "0.1.10")
+        self.assertIsNone(update.select(latest, "0.1.10"))
+
     def test_reject_wrong_asset(self):
         for field, value in [("browser_download_url", "https://example.org/setup.exe"),
                              ("size", -1), ("digest", None), ("state", "open")]:

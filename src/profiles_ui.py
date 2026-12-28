@@ -2,7 +2,9 @@ from language import EN,tr_msg
 from widgets import *
 from flatui import Tick
 from library import scan
-VARS=XX/'WWMI/d3dx_user.ini'
+def toggle_file():
+ root=loader_root(0)
+ return (wwmi_dir(root) if root!=XX else XX/'WWMI')/'d3dx_user.ini'
 
 def entries(game):
  for name,folder,mods in scan(game):
@@ -20,8 +22,9 @@ def persisted(p):
    yield '$\\'+prefix+'\\'+k
 
 def settings(paths):
+ VARS=toggle_file()
  if not VARS.is_file():return {}
- safe(VARS,XX)
+ safe(VARS,VARS.parent)
  keys={k for p in paths for k in persisted(p)}
  return {k.lower():v.strip() for k,v in re.findall(r'(?m)^(\$[^\r\n=]+?)\s*=\s*([^;\r\n]+)',read(VARS)) if k.lower() in keys}
 
@@ -51,7 +54,8 @@ def apply_profile(data,game):
   if len(enabled)>1:raise ValueError(tr_msg('В группе выбран не один скин. Оставь один вариант.'))
   if enabled and any(q not in enabled and active(q) and not any(q==a for a,b in moves) for q in (p for _,_,p in rows if p.parent==parent)):raise ValueError(tr_msg('В группе включён новый мод. Сначала выключи его.'))
  if not game and data['values']:
-  safe(VARS,XX);original=VARS.read_bytes();keys={k for p in paths for k in persisted(p)}
+  VARS=toggle_file()
+  safe(VARS,VARS.parent);original=VARS.read_bytes();keys={k for p in paths for k in persisted(p)}
   restore={k:v for k,v in data['values'].items() if k in keys and re.fullmatch(r'[-+0-9.eE]+',v)}
   def change(m):
    key=m[1].decode('utf8','replace').lower()
@@ -90,8 +94,8 @@ def undo_profile(data):
   moves.append((a,b))
  for path,before,after in data['files']:
   f=P(path)
-  if f!=VARS:raise ValueError(tr_msg('Неизвестный файл'))
-  safe(f,XX);files.append((f,bytes.fromhex(after),bytes.fromhex(before)))
+  if f!=toggle_file():raise ValueError(tr_msg('Неизвестный файл'))
+  safe(f,f.parent);files.append((f,bytes.fromhex(after),bytes.fromhex(before)))
  commit(moves,files)
  return moves[0][1] if moves else None
 

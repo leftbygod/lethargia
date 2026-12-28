@@ -36,7 +36,9 @@ class CenterCombo(QComboBox):
   p=QStylePainter(self);opt=QStyleOptionComboBox();self.initStyleOption(opt);txt=opt.currentText;opt.currentText=''
   p.drawComplexControl(QStyle.CC_ComboBox,opt);p.setPen(self.palette().color(QPalette.ButtonText))
   r=self.rect()
-  if self.count()>1:
+  if not self.isEnabled() and self.property('direct'):
+   txt='Direct' if EN else 'Напрямую'
+  elif self.count()>1:
    r=r.adjusted(0,0,-15,0);p.drawPixmap(self.width()-24,(self.height()-16)//2,16,16,art('expand_more'))
   p.drawText(r,Qt.AlignCenter,self.fontMetrics().elidedText(txt,Qt.ElideMiddle,r.width()-14))
  def addItems(self,values):
@@ -82,7 +84,11 @@ class Bar(QFrame):
   l=stack(self,0,8,True);l.setContentsMargins(0,0,8,0);logo=Portrait();l.addWidget(logo);l.addSpacing(4)
   self.game=CenterCombo();self.game.addItems(GAME);self.game.setMinimumWidth(186);self.game.activated.connect(w.change);l.addWidget(self.game)
   self.status=label(l,'','dim',False,1);self.status.setAlignment(Qt.AlignCenter)
-  self.mode=CenterCombo();self.mode.setMinimumWidth(132);l.addWidget(self.mode)
+  self.clean=Tick('Without mods' if EN else 'Без модов')
+  self.clean.setCursor(Qt.PointingHandCursor)
+  self.clean.setToolTip('Launch the game without a mod loader' if EN else 'Запустить игру без загрузчика модов')
+  self.clean.toggled.connect(w.sync_play);l.addWidget(self.clean);l.addSpacing(2)
+  self.mode=CenterCombo();self.mode.setProperty("direct",True);self.mode.setMinimumWidth(132);l.addWidget(self.mode)
   self.play=btn(l,tr_msg('Играть'),w.launch,'go');self.play.setMinimumWidth(90);l.addSpacing(14)
   for control in (self.game,self.mode,self.play):control.setFixedHeight(32)
   for i,(cb,tip) in enumerate([(w.minimizeToTray,tr_msg('Свернуть в трей')),(self.maximize,tr_msg('Развернуть')),(w.minimizeToTray,tr_msg('Скрыть в трей'))]):
