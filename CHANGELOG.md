@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6.2
+
+- After an in-app update, Lethargia shows a one-time note from leftbygod about the project's future. Acknowledging the note keeps it dismissed across subsequent updates.
+
 ## 0.1.6.1
 
 - Centralized English and Russian interface text, including tooltips, dialogs, notifications and progress messages.
