@@ -77,6 +77,7 @@ def visibility(source, values, names, states):
 
 
 def describe(source, values, names, states, name, note, authored):
+    name = name.strip().lstrip('$').strip()
     target = re.sub(r'_f[12]$', '', names[0])
     entry = authored.get(names[0]) or authored.get(target)
     options = []

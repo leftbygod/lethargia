@@ -618,6 +618,13 @@ MESSAGES = {
 # Register additional languages here with a display name and a translation dictionary.
 # Common English display labels supplied by mods. Unknown names stay as authored.
 RU_MOD_LABELS = {
+    'Waist Chain': 'Цепочка на талии', 'Anklet': 'Браслет на щиколотке',
+    'Fur Shawl': 'Меховая накидка', 'Top': 'Верх', 'Hat': 'Шляпа',
+    'Body': 'Тело', 'Eyes': 'Глаза', 'Hair Pin': 'Заколка', 'Socks': 'Носки',
+    'Socks Color': 'Цвет носков', 'Cloth': 'Одежда', 'Skirt': 'Юбка',
+    'Manicure': 'Маникюр', 'Bra': 'Бюстгальтер', 'Underwear': 'Бельё',
+    'Collar': 'Воротник', 'Outer': 'Верхняя одежда', 'Outer Bow': 'Бант',
+    'Outer Collar': 'Внешний воротник', 'Tail': 'Хвост', 'Halo': 'Нимб',
     'Shown': 'Показано', 'Hidden': 'Скрыто', 'On': 'Вкл', 'Off': 'Выкл',
     'Enabled': 'Включено', 'Disabled': 'Выключено', 'Hair': 'Волосы',
     'Shoes': 'Обувь', 'Dress': 'Платье', 'Stockings': 'Чулки',

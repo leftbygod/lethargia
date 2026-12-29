@@ -47,7 +47,7 @@ async function startRenderer() {
     return 'WebGL 2 ' + name;
 }
 
-let pulse = null;
+let pulse = null, geometryKey = null, paused = false;
 
 function clearHighlight() {
     if (!pulse) return;
@@ -55,7 +55,7 @@ function clearHighlight() {
     for (const mesh of pulse.meshes) {
         scene.remove(mesh);
         mesh.material.dispose();
-        if (mesh.userData.removed) mesh.geometry.dispose();
+        if (mesh.userData.release) mesh.geometry.dispose();
     }
     for (const texture of pulse.retired) texture.dispose();
     pulse = null;
@@ -76,7 +76,7 @@ function signature(mesh) {
     return [material.map?.userData.source, material.opacity, material.alphaTest].join(':');
 }
 
-function highlightChanges(removed, added, previous) {
+function highlightChanges(removed, added, previous, release = false) {
     if (!removed.size && !added.length) return;
     const meshes = [];
     const retired = new Set();
@@ -90,10 +90,11 @@ function highlightChanges(removed, added, previous) {
         if (source.material.alphaTest) {
             material.map = source.material.map;
             material.alphaTest = source.material.alphaTest * material.opacity;
-            if (gone && previous.delete(material.map.userData.key)) retired.add(material.map);
+            if (gone && previous?.delete(material.map.userData.key)) retired.add(material.map);
         }
         const mesh = new THREE.Mesh(source.geometry, material);
         mesh.userData.removed = gone;
+        mesh.userData.release = gone && release;
         mesh.renderOrder = 10;
         mesh.frustumCulled = false;
         scene.add(mesh);
@@ -123,7 +124,7 @@ function highlightChanges(removed, added, previous) {
 function clearParts(keep = false) {
     for (const part of parts) {
         scene.remove(part);
-        if (!keep) part.geometry.dispose();
+        if (!keep || !part.visible) part.geometry.dispose();
     }
     for (const material of materials.values()) material.dispose();
     materials.clear();
@@ -139,32 +140,42 @@ function readModel(buffer, highlight) {
         offset += data.byteLength;
         return data;
     }
-    const position = take(Float32Array, meta.vertices * 3);
-    const uv = meta.uv ? take(Float32Array, meta.vertices * 2) : null;
-    const indices = take(Uint32Array, meta.indices);
-    // WWMI uses Z up. Match the front view of the static preview.
-    for (let i = 0; i < position.length; i += 3) {
-        const y = position[i + 1];
-        position[i] = -position[i];
-        position[i + 1] = position[i + 2];
-        position[i + 2] = y;
+    let geometry;
+    if (meta.delta) {
+        if (geometryKey !== meta.geometry) throw new Error('mesh');
+    } else {
+        const position = take(Float32Array, meta.vertices * 3).slice();
+        const uv = meta.uv ? take(Float32Array, meta.vertices * 2).slice() : null;
+        const indices = take(Uint32Array, meta.indices).slice();
+        // WWMI uses Z up. Match the front view of the static preview.
+        for (let i = 0; i < position.length; i += 3) {
+            const y = position[i + 1];
+            position[i] = -position[i];
+            position[i + 1] = position[i + 2];
+            position[i + 2] = y;
+        }
+        const point = new THREE.Vector3();
+        bounds.makeEmpty();
+        for (const index of indices) {
+            point.fromArray(position, index * 3);
+            if (!Number.isFinite(point.lengthSq()) || point.lengthSq() > 750000) throw new Error('mesh');
+            bounds.expandByPoint(point);
+        }
+        radius = bounds.getBoundingSphere(new THREE.Sphere()).radius;
+        if (!(radius > 0)) throw new Error('mesh');
+        geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+        if (uv) geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+        geometry.computeVertexNormals();
     }
-    const point = new THREE.Vector3();
-    bounds.makeEmpty();
-    for (const index of indices) {
-        point.fromArray(position, index * 3);
-        if (!Number.isFinite(point.lengthSq()) || point.lengthSq() > 750000) throw new Error('mesh');
-        bounds.expandByPoint(point);
-    }
-    radius = bounds.getBoundingSphere(new THREE.Sphere()).radius;
-    if (!(radius > 0)) throw new Error('mesh');
     const limit = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : device.limits.maxTextureDimension2D;
     if (meta.textures.some(t => Math.max(t.width, t.height) > limit)) {
         throw new Error('limit');
     }
     const anisotropy = Math.min(8, renderer.getMaxAnisotropy() || 1);
     const blended = new Set(meta.parts.filter(p => p.opacity < 1).map(p => p.material));
-    const previous = new Map([...textures.values()].map(t => [t.userData.key, t]));
+    const previous = availableTextures();
     const next = new Map();
     for (const { id, width, height, clip, key, reuse, source } of meta.textures) {
         if (reuse) {
@@ -201,18 +212,47 @@ function readModel(buffer, highlight) {
         next.set(id, texture);
     }
     if (offset !== buffer.byteLength) throw new Error('mesh');
+    bindParts(meta, next, previous, geometry, highlight);
+}
+
+const spare = new Map();
+function availableTextures() {
+    return new Map([...textures.values()].map(t => [t.userData.key, t]).concat([...spare]));
+}
+
+window.restoreVariant = (generation, meta, highlight) => {
+    if (closed) return;
+    const previous = availableTextures();
+    if (meta.geometry !== geometryKey || meta.textures.some(t => !previous.has(t.key))) {
+        report('miss ' + generation);
+        return;
+    }
+    const next = new Map();
+    for (const texture of meta.textures) {
+        next.set(texture.id, previous.get(texture.key));
+        previous.delete(texture.key);
+    }
+    bindParts(meta, next, previous, null, highlight);
+    draw();
+    report('updated ' + generation);
+};
+
+function bindParts(meta, next, previous, geometry, highlight) {
+    spare.clear();
     clearHighlight();
-    const old = highlight ? new Map(parts.map(mesh => [rangeKey(mesh.userData), mesh])) : null;
+    const old = highlight ? new Map(parts.filter(mesh => mesh.visible).map(mesh =>
+        [rangeKey(mesh.userData), { mesh, signature: signature(mesh), material: mesh.material }])) : null;
     const added = highlight ? [] : null;
-    clearParts(!!old);
+    if (geometry) {
+        clearParts(!!old);
+        geometryKey = meta.geometry;
+    } else {
+        for (const material of materials.values()) material.dispose();
+        materials.clear();
+    }
     textures.clear();
     for (const [id, texture] of next) textures.set(id, texture);
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
-    if (uv) geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeVertexNormals();
-    for (const part of meta.parts) {
+    for (const [index, part] of meta.parts.entries()) {
         const key = part.material + ':' + part.opacity + ':' + part.masked;
         if (!materials.has(key)) {
             materials.set(key, new THREE.MeshStandardMaterial({
@@ -223,27 +263,53 @@ function readModel(buffer, highlight) {
                 depthWrite: part.opacity === 1
             }));
         }
-        const section = new THREE.BufferGeometry();
-        section.setIndex(geometry.index);
-        for (const [key, attr] of Object.entries(geometry.attributes)) section.setAttribute(key, attr);
-        section.setDrawRange(part.first, part.count);
-        const mesh = new THREE.Mesh(section, materials.get(key));
-        mesh.frustumCulled = false;
+        let mesh = parts[index];
+        if (geometry) {
+            const section = new THREE.BufferGeometry();
+            section.setIndex(geometry.index);
+            for (const [key, attr] of Object.entries(geometry.attributes)) section.setAttribute(key, attr);
+            section.setDrawRange(part.first, part.count);
+            mesh = new THREE.Mesh(section, materials.get(key));
+            mesh.frustumCulled = false;
+            scene.add(mesh);
+            parts.push(mesh);
+        } else {
+            if (rangeKey(mesh.userData) !== rangeKey(part)) throw new Error('mesh');
+            mesh.material = materials.get(key);
+        }
         mesh.userData = part;
-        scene.add(mesh);
-        parts.push(mesh);
-        if (old) {
+        mesh.visible = part.visible;
+        if (old && mesh.visible) {
             const id = rangeKey(part);
             const prior = old.get(id);
-            if (!prior || signature(prior) !== signature(mesh)) added.push(mesh);
-            if (prior) {
-                prior.geometry.dispose();
-                old.delete(id);
-            }
+            if (!prior || prior.signature !== signature(mesh)) added.push(mesh);
+            if (prior && geometry) prior.mesh.geometry.dispose();
+            old.delete(id);
         }
     }
-    if (old) highlightChanges(old, added, previous);
-    for (const texture of previous.values()) texture.dispose();
+    if (old) {
+        const removed = new Map([...old].map(([id, value]) => [id, {
+            geometry: value.mesh.geometry, material: value.material
+        }]));
+        if (paused || document.hidden) {
+            if (geometry) for (const mesh of removed.values()) mesh.geometry.dispose();
+        } else {
+            highlightChanges(removed, added, previous, !!geometry);
+        }
+    }
+    // Keep a small number of unused maps for switching back. Budget is
+    // shared by active and idle textures; larger outfits evict old maps.
+    let bytes = 0;
+    for (const t of next.values()) bytes += t.image.width * t.image.height * 4;
+    for (const [key, texture] of previous) {
+        const size = texture.image.width * texture.image.height * 4;
+        if (bytes + size <= 160 * 1024**2 && spare.size < 12) {
+            spare.set(key, texture);
+            bytes += size;
+        } else {
+            texture.dispose();
+        }
+    }
 }
 
 function lightScene() {
@@ -252,11 +318,31 @@ function lightScene() {
     scene.add(new THREE.HemisphereLight(0xffffff, 0xe9e9ef, 2.45), light);
 }
 
+window.applyVisibility = (generation, active, highlight) => {
+    if (closed) return;
+    clearHighlight();
+    const visible = new Set(active);
+    const added = highlight ? [] : null;
+    const removed = highlight ? new Map() : null;
+    for (const part of parts) {
+        const show = visible.has(part.userData.start);
+        if (part.visible === show) continue;
+        part.visible = show;
+        if (highlight) {
+            if (show) added.push(part);
+            else removed.set(rangeKey(part.userData), part);
+        }
+    }
+    if (highlight && !paused && !document.hidden) highlightChanges(removed, added);
+    draw();
+    report('updated ' + generation);
+};
+
 function draw() {
-    if (closed || !ready || frame) return;
+    if (closed || !ready || frame || paused || document.hidden) return;
     frame = requestAnimationFrame(() => {
         frame = 0;
-        if (!closed) renderer.render(scene, camera);
+        if (!closed && !paused && !document.hidden) renderer.render(scene, camera);
     });
 }
 
@@ -264,6 +350,8 @@ function resize() {
     const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(2300000 / (width * height)));
+    if (renderer.getPixelRatio() !== scale) renderer.setPixelRatio(scale);
     renderer.setSize(width, height);
     draw();
 }
@@ -285,12 +373,15 @@ window.disposeViewer = () => {
     closed = true;
     cancelAnimationFrame(frame);
     window.removeEventListener('resize', resize);
+    document.removeEventListener('visibilitychange', visibility);
     controls?.dispose();
     clearHighlight();
     clearParts();
     for (const texture of textures.values()) texture.dispose();
     scene.clear();
     textures.clear();
+    for (const texture of spare.values()) texture.dispose();
+    spare.clear();
     renderer?.dispose();
     device?.destroy();
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
@@ -299,6 +390,21 @@ window.disposeViewer = () => {
     report('disposed');
 };
 window.addEventListener('pagehide', window.disposeViewer);
+
+window.pauseViewer = value => {
+    paused = value;
+    visibility();
+};
+
+function visibility() {
+    if (paused || document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        clearHighlight();
+    } else {
+        draw();
+    }
+}
 
 async function loadModel(path, highlight = false) {
     const response = await fetch(path);
@@ -326,7 +432,7 @@ async function start() {
         backend = await startRenderer();
         if (closed) return;
         renderer.onDeviceLost = () => { if (!closed) report('gpu'); };
-        renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+
         document.body.append(renderer.domElement);
     } catch (error) {
         console.error(error.message);
@@ -341,6 +447,7 @@ async function start() {
         controls.maxDistance = radius * 20;
         controls.addEventListener('change', draw);
         window.addEventListener('resize', resize);
+        document.addEventListener('visibilitychange', visibility);
         resize();
         window.resetView();
         await renderer.renderAsync(scene, camera);

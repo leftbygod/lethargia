@@ -3,16 +3,17 @@ import json
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QFile, QIODevice, QProcess, QTimer, QUrl, Qt
+from PySide6.QtCore import QBuffer, QEvent, QFile, QFileSystemWatcher, QIODevice, QProcess, QTimer, QUrl, Qt
 from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestJob,
                                    QWebEngineUrlScheme, QWebEngineUrlSchemeHandler)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QPainter
-from PySide6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget, QCheckBox, QFrame
+from PySide6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget, QCheckBox, QFrame, QScrollArea
 
 from language import tr_msg
-from flatui import CenterCombo
+from flatui import CenterCombo, ResizeFrame
 from library import BASE, clean, title
+from viewer_model import resident_selection
 from widgets import QDialog, area, btn, clear, label, row, stack
 
 SCHEME = b'lethargia-view'
@@ -82,6 +83,19 @@ class Switch(QCheckBox):
         painter.drawEllipse(19 if on else 5, 6, 12, 12)
 
 
+class VariantCombo(CenterCombo):
+    def wheelEvent(self, event):
+        # The menu handles its own scrolling. A closed control must never
+        # change the outfit, even when it still has keyboard focus.
+        parent = self.parentWidget()
+        while parent and not isinstance(parent, QScrollArea):
+            parent = parent.parentWidget()
+        if parent:
+            QApplication.sendEvent(parent.viewport(), event)
+        else:
+            event.ignore()
+
+
 class Option(QFrame):
     def __init__(self, control, select):
         super().__init__()
@@ -103,7 +117,7 @@ class Option(QFrame):
             line.addWidget(self.field)
             self.field.clicked.connect(lambda checked: select(self.on if checked else 1 - self.on))
         else:
-            self.field = CenterCombo()
+            self.field = VariantCombo()
             self.field.setMinimumWidth(0)
             self.field.addItems(self.labels)
             self.field.setAccessibleName(name)
@@ -120,12 +134,14 @@ class Option(QFrame):
             self.caption.setText(self.field.toolTip())
 
 
-class Viewer(QDialog):
+class Viewer(ResizeFrame, QDialog):
     def __init__(self, owner, path):
         super().__init__(owner)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle('3D  ·  Alpha  /  ' + title(path))
         self.setMinimumSize(760, 480)
+        self.setSizeGripEnabled(True)
+        self.limit_screen(owner.screen())
         self.resize(1120, 760)
         self.view = None
         self.profile = None
@@ -139,6 +155,17 @@ class Viewer(QDialog):
         self.known = {}
         self.shortcuts = []
         self.generation = 0
+        self.desired = {}
+        self.variants = {}
+        self.restoring = None
+        self.dirty = False
+        self.watch = QFileSystemWatcher(self)
+        self.watch.fileChanged.connect(self.invalidate)
+        self.watch.directoryChanged.connect(self.invalidate)
+        self.applying = False
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.timeout.connect(self.apply_selection)
         self.screen = QStackedLayout()
         self.screen.setStackingMode(QStackedLayout.StackAll)
         viewport = row(layout)
@@ -175,7 +202,7 @@ class Viewer(QDialog):
         self.highlight.hide()
         label(actions, tr_msg('ЛКМ — вращение   ·   Колесо — масштаб   ·   ПКМ — перемещение'),
               'dim', True, 1)
-        self.quality = CenterCombo()
+        self.quality = VariantCombo()
         self.quality.addItems(['1K', '2K', '4K'])
         self.quality.setFixedWidth(78)
         self.quality.setToolTip(tr_msg('Качество текстур. Максимум зависит от доступной памяти.'))
@@ -193,7 +220,38 @@ class Viewer(QDialog):
         self.timeout.timeout.connect(self.failed)
         self.start_load()
 
+    def limit_screen(self, screen):
+        if screen:
+            self.setMaximumSize(screen.availableGeometry().size())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.windowHandle().screenChanged.connect(self.limit_screen, Qt.UniqueConnection)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and getattr(self, 'view', None):
+            paused = 'true' if self.isMinimized() else 'false'
+            self.page.runJavaScript(f'window.pauseViewer?.({paused})')
+
+    def invalidate(self, path):
+        self.dirty = True
+        self.variants.clear()
+        if self.view and self.reset.isEnabled() and not self.applying:
+            self.cancel_job()
+            self.timeout.start(45000)
+            self.debounce.start(250)
+
     def start_load(self):
+        self.debounce.stop()
+        self.variants.clear()
+        self.restoring = None
+        self.dirty = False
+        watched = self.watch.files() + self.watch.directories()
+        if watched:
+            self.watch.removePaths(watched)
+        self.applying = False
+        self.desired = self.state.copy()
         self.discard()
         self.known = {}
         self.switch_panel.hide()
@@ -218,16 +276,55 @@ class Viewer(QDialog):
             self.page.runJavaScript('window.clearHighlight()')
 
     def select(self, index, value):
-        if self.timeout.isActive() or not self.view or not self.reset.isEnabled():
+        if not self.view or not self.reset.isEnabled():
             return
         control = self.controls[index]
-        if control['current'] == value:
-            return
-        self.switch_panel.setEnabled(False)
+        self.desired[control['key']] = value
+        self.items[control['key']].update_state(value)
         self.notice.setText(tr_msg('Смена варианта…'))
-        state = self.state.copy()
-        state[control['key']] = value
-        self.request(state)
+        if self.job:
+            self.cancel_job()
+            self.timeout.stop()
+        if not self.applying:
+            self.timeout.start(45000)
+            self.debounce.start(16)
+
+    def apply_selection(self):
+        if self.closing or self.applying or not self.view:
+            return
+        state = self.desired.copy()
+        if self.dirty:
+            self.dirty = False
+            self.request(state)
+            return
+        active = resident_selection(self.metadata, state)
+        if active is None:
+            self.restoring = None
+            for candidate in reversed(self.variants.values()):
+                if candidate is self.metadata or candidate['geometry'] != self.metadata['geometry']:
+                    continue
+                visible = resident_selection(candidate, state)
+                if visible is not None:
+                    self.restoring = candidate
+                    break
+            if not self.restoring:
+                self.request(state)
+                return
+            self.generation += 1
+            self.pending = state
+            self.applying = True
+            self.timeout.start(45000)
+            variant = {key: self.restoring[key] for key in ('textures', 'geometry')}
+            variant['parts'] = [dict(p, visible=p['start'] in visible) for p in self.restoring['parts']]
+            highlight = 'true' if self.highlight.isChecked() else 'false'
+            self.page.runJavaScript(f'window.restoreVariant({self.generation}, {json.dumps(variant)}, {highlight})')
+            return
+        self.generation += 1
+        self.pending = state
+        self.applying = True
+        self.timeout.start(45000)
+        highlight = 'true' if self.highlight.isChecked() else 'false'
+        self.page.runJavaScript(f'window.applyVisibility({self.generation}, {json.dumps(active)}, {highlight})')
 
     def request(self, state):
         self.generation += 1
@@ -244,7 +341,9 @@ class Viewer(QDialog):
         self.job.errorOccurred.connect(self.process_error)
         args = [] if getattr(sys, 'frozen', False) else [str(Path(__file__).with_name('hub.py'))]
         cached_stamp = self.cached[1] if self.cached else '-'
-        request = json.dumps(dict(state=state, known=self.known), separators=(',', ':'))
+        geometry = self.metadata['geometry'] if self.view else ''
+        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry),
+                             separators=(',', ':'))
         self.job.start(sys.executable, args + ['--viewer-model', str(self.path), cached_stamp,
                                                str(quality), request])
 
@@ -271,10 +370,18 @@ class Viewer(QDialog):
         else:
             data.remove(0, 64)
             if not self.pending:
-                self.parent().viewer_cache = (self.key, stamp, data)
+                self.parent().viewer_cache = (self.key, stamp, data) if data.size() <= 48 * 1024**2 else None
         length = int.from_bytes(bytes(data[:4]), 'little')
         self.metadata = json.loads(bytes(data[4:4+length]))
+        plan = self.metadata.get('plan')
+        if plan:
+            files = plan['files']
+            paths = set(files) | {str(Path(f).parent) for f in files} | {str(self.path)}
+            missing = paths.difference(self.watch.files() + self.watch.directories())
+            if missing:
+                self.watch.addPaths(sorted(missing))
         if self.view:
+            self.applying = True
             self.assets.path = f'/model-{self.generation}.bin'
             self.assets.data = data
             highlight = 'true' if self.highlight.isChecked() else 'false'
@@ -321,7 +428,7 @@ class Viewer(QDialog):
             self.options.addStretch()
             self.bind_shortcuts()
         for control in controls:
-            self.items[control['key']].update_state(control['current'])
+            self.items[control['key']].update_state(self.desired.get(control['key'], control['current']))
         self.panel_button.setVisible(bool(controls))
         self.highlight.setVisible(bool(controls))
         self.toggle_panel()
@@ -349,11 +456,25 @@ class Viewer(QDialog):
     def activate(self, index):
         if self.switch_panel.isEnabled() and self.reset.isEnabled():
             control = self.controls[index]
-            self.select(index, (control['current'] + 1) % control['count'])
+            current = self.desired.get(control['key'], control['current'])
+            self.select(index, (current + 1) % control['count'])
 
     def finish_load(self):
         self.timeout.stop()
         self.state = self.pending
+        self.applying = False
+        if not self.dirty and (self.assets.data is not None or self.restoring):
+            self.variants[id(self.metadata)] = self.metadata
+            if len(self.variants) > 4:
+                self.variants.pop(next(iter(self.variants)))
+        self.restoring = None
+        for control in self.controls:
+            control['current'] = self.state.get(control['key'], control['current'])
+        if self.desired != self.state or self.dirty:
+            self.timeout.start(45000)
+            self.debounce.start(0)
+        else:
+            self.notice.setText(tr_msg('Только в 3D'))
         self.known = {t['key']: t['regions'] for t in self.metadata['textures']}
         self.assets.data = None
         self.switch_panel.setEnabled(True)
@@ -362,8 +483,16 @@ class Viewer(QDialog):
     def report(self, message):
         if self.closing:
             return
-        if message == f'updated {self.generation}' and self.timeout.isActive():
-            self.set_controls()
+        if message == f'miss {self.generation}' and self.timeout.isActive():
+            self.restoring = None
+            self.applying = False
+            self.request(self.desired.copy())
+        elif message == f'updated {self.generation}' and self.timeout.isActive():
+            if self.restoring:
+                self.metadata = self.restoring
+                self.set_controls()
+            elif self.assets.data is not None:
+                self.set_controls()
             self.finish_load()
         elif message == 'limit' and self.quality.currentIndex() > 0:
             self.quality.setCurrentIndex(self.quality.currentIndex() - 1)
@@ -385,6 +514,9 @@ class Viewer(QDialog):
         if self.closing:
             return
         self.timeout.stop()
+        self.debounce.stop()
+        self.restoring = None
+        self.applying = False
         # A failed worker leaves the old scene intact. A failed renderer
         # can no longer guarantee the GPU texture set used by the next request.
         failed_worker = self.job is not None or (self.view and self.assets.data is None)
@@ -392,6 +524,7 @@ class Viewer(QDialog):
         if (failed_worker and self.view and self.reset.isEnabled() and self.pending is not self.state
                 and not isinstance(message, str)):
             self.switch_panel.setEnabled(True)
+            self.desired = self.state.copy()
             for control in self.controls:
                 self.items[control['key']].update_state(control['current'])
             self.notice.setText(tr_msg('Не удалось показать этот вариант.'))
@@ -427,6 +560,8 @@ class Viewer(QDialog):
 
     def done(self, result):
         self.closing = True
+        self.variants.clear()
+        self.debounce.stop()
         self.timeout.stop()
         self.discard()
         super().done(result)

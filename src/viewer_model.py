@@ -14,6 +14,7 @@ import tempfile
 import library
 import modelcover as cover
 import viewer_options
+import viewer_rules as rules
 
 MAX_BYTES = 192 * 1024**2
 
@@ -48,9 +49,10 @@ def read_pixels(path, record, size):
         for top in range(0, height, 256):
             rows = min(256, height - top)
             data = stream.read(stride * ((rows + 3) // 4))
-            pixels = cover.decode_blocks(data, width, rows, kind, None, True)
-            if not pixels:
-                raise ValueError('DDS data')
+            try:
+                pixels = Image.frombytes('RGBA', (width, rows), data, 'bcn', (kind, 'BC' + str(kind)))
+            except (OSError, ValueError) as error:
+                raise ValueError('DDS data') from error
             start = round(top * size[1] / height)
             end = round((top + rows) * size[1] / height)
             if end == start:
@@ -58,8 +60,8 @@ def read_pixels(path, record, size):
             target = size[0], end - start
             # WWMI often stores opaque colours under zero alpha. Average each
             # channel independently, without premultiplying the RGB values.
-            rgb = Image.frombytes('RGBX', (width, rows), bytes(pixels)).resize(target, Image.Resampling.BOX)
-            alpha = Image.frombytes('L', (width, rows), bytes(pixels[3::4])).resize(target, Image.Resampling.BOX)
+            rgb = pixels.convert('RGBX').resize(target, Image.Resampling.BOX)
+            alpha = pixels.getchannel(3).resize(target, Image.Resampling.BOX)
             tile = bytearray(rgb.tobytes())
             tile[3::4] = alpha.tobytes()
             output[start * size[0] * 4:end * size[0] * 4] = tile
@@ -111,14 +113,9 @@ def switches(path, source, values, state):
     """Only numeric cycles that affect a draw or a texture in this mesh."""
     from menu_maker import cycles
 
-    conditions = re.findall(r'(?m)^[ \t]*(?:else\s+)?if\s+([^;\r\n]+)', source)
-    used = set(re.findall(r'\$(\w+)', ' '.join(conditions)))
-    runtime = {'active', 'activecharacter', 'object_detected', 'mod_enabled', 'modactive'}
-    context = dict(values, **dict.fromkeys(runtime, 1))
-    # The static preview ignores live WWMI guards. Only a declared slot ID
-    # can be checked here, using a local alias that is never written to disk.
-    if 'managed_slot_id' in context:
-        context['preview_slot'] = context['managed_slot_id']
+    direct, used = rules.dependencies(source)
+    scope = rules.namespace(source)
+    context = rules.context(source, values)
     controls = []
     seen = set()
     unsupported = []
@@ -126,20 +123,21 @@ def switches(path, source, values, state):
     authored = viewer_options.parts(path)
     rows = cycles(path, preview=True, unsupported=unsupported, comments=comments)
     skipped = bool(unsupported)
+    for key, states in rules.menu_values(path, source, values, used):
+        keys = ('$' + key,)
+        rows.append((key.replace('_', ' '), '', keys, states, scope, ''))
+        comments[keys] = '', ''
     if len(rows) > 128:
         skipped = True
-    for name, hot, keys, states, _, condition in rows[:128]:
+    for name, hot, keys, states, namespace, condition in rows[:128]:
+        if scope and namespace.lower() != scope and not namespace.lower().endswith('.ini'):
+            continue
         names = [key[1:] for key in keys]
         targets = {re.sub(r'_f[12]$', '', key) for key in names}
         if not targets.intersection(used) or not set(names) <= values.keys():
             skipped = True
             continue
-        variables = set(re.findall(r'\$(\w+)', condition))
-        if (not variables <= context.keys() or
-                re.sub(r'\$\w+|[ ()<>=!&|.\d-]', '', condition)):
-            skipped = True
-            continue
-        if condition and not cover.enabled(condition.replace('$managed_slot_id', '$preview_slot'), context):
+        if not rules.guard(condition, context, scope):
             skipped = True
             continue
         key = ','.join(names)
@@ -155,7 +153,8 @@ def switches(path, source, values, state):
                 raise ValueError('Switch state')
             values.update(zip(names, map(float, states[current])))
         display = viewer_options.describe(source, values, names, states, name, comments[keys], authored)
-        controls.append(dict(key=key, hot=hot, current=current, count=len(states), **display))
+        controls.append(dict(key=key, hot=hot, current=current, count=len(states),
+                             states=states, **display))
     return controls, skipped
 
 
@@ -215,7 +214,111 @@ def coverage_mask(path, size, regions, uv, indices, known):
         return None, {}
 
 
-def prepare(path, quality=4096, state=None, known=None, revision=''):
+def eye_coordinates(uv, raw, positions, indices, start, count):
+    """Some paired eyes use a full shared UV0 for motion and a split UV2
+    for the iris atlas. Use only a distinct, authored split on both sides."""
+    if count > 12000:
+        return
+    # Separate iris discs from lashes, sclera and other islands sharing
+    # the draw. WWMI often duplicates coincident vertices at UV seams.
+    groups = {}
+    def point(index):
+        return positions[index*12:index*12+12]
+    for offset in range(start, start+count, 3):
+        triangle = indices[offset:offset+3]
+        adjacent = {id(groups[point(i)]): groups[point(i)] for i in triangle if point(i) in groups}
+        if len(adjacent) == 1:
+            group = next(iter(adjacent.values()))
+            group.update(triangle)
+        else:
+            group = set(triangle).union(*adjacent.values())
+            for i in group:
+                groups[point(i)] = group
+        for i in triangle:
+            groups[point(i)] = group
+    islands = []
+    for group in {id(g):g for g in groups.values()}.values():
+        if len(group) < 12:
+            continue
+        xs = [struct.unpack_from('<f', positions, i*12)[0] for i in group]
+        if min(xs) <= 0 <= max(xs):
+            continue
+        primary = [uv[i*2] for i in group]
+        alternate = [struct.unpack_from('<ee', raw, 16*i+8) for i in group]
+        if not all(0 <= u <= 1 and 0 <= v <= 1 for u,v in alternate):
+            continue
+        lo, hi = min(u for u,v in alternate), max(u for u,v in alternate)
+        if max(primary) - min(primary) < .65 or not .18 <= hi-lo <= .52:
+            continue
+        islands.append((group, min(xs)>0, lo, hi))
+    for group, side, lo, hi in islands:
+        if not any(other != side and min(hi, right)-max(lo, left) <= .025
+                   for _, other, left, right in islands):
+            continue
+        for i in group:
+            uv[i*2], uv[i*2+1] = struct.unpack_from('<ee', raw, 16*i+8)
+
+
+def binding_id(slots, command, alpha):
+    component, bindings = slots[command]
+    return [component, sorted([k,v] for k,v in bindings.items()), alpha.get(command, 1)]
+
+
+def manifest(source, values, controls, slots, opacity, active):
+    # Keep only declarations the shared draw reader uses. No shader code,
+    # input handlers, UI commands or unrelated mod data enter the live plan.
+    if len(source) > 700_000:
+        return None
+    pattern = re.compile(r'^(?:\[|if |elif |else|endif|drawindexed|ps-t|this\s*=|'
+                         r'resource\\rabbitfx\\diffuse|run\s*=\s*customshader|'
+                         r'match_format|blend(?:_factor)?|\$\w+\s*=)')
+    lines = [line for line in source.splitlines() if pattern.match(line.strip())]
+    ruleset = '\n'.join(lines)
+    used = rules.dependencies(source)[1]
+    inputs = {k: v for k,v in values.items() if k in used or k in ('swapvar','form')}
+    inputs.update({key: values[key] for control in controls for key in control['key'].split(',')})
+    refs = set()
+    if 'this' in ruleset:
+        cover.batches(ruleset, values, active_refs=refs)
+    return dict(source=ruleset, values=inputs, used=sorted(used), refs=sorted(refs),
+                slots={cmd: binding_id(slots, cmd, opacity) for cmd in slots},
+                active=sorted(active))
+
+
+def resident_selection(metadata, state):
+    """Evaluate the same declarative draw rules without reading a model or DDS."""
+    plan = metadata.get('plan')
+    if not plan:
+        return
+    values = plan['values'].copy()
+    for control in metadata['controls']:
+        key = control['key']
+        if key in state:
+            values.update(zip(key.split(','), map(float, control['states'][state[key]])))
+    source = plan['source']
+    values = rules.variables(source, values, set(plan['used']))
+    slots, opacity = {}, {}
+    cover.draw_batches(source, values, slots, opacity)
+    if not slots:
+        return
+    refs = set()
+    if 'this' in source:
+        cover.batches(source, values, active_refs=refs)
+    if sorted(refs) != plan['refs']:
+        return
+    active = [p['start'] for p in metadata['parts']
+              if f"{p['start']} {p['count']}" not in plan['slots']]
+    resident = {f"{p['start']} {p['count']}": p for p in metadata['parts']}
+    for command in slots:
+        if command not in resident or not resident[command]['resident']:
+            return
+        if plan['slots'].get(command) != binding_id(slots, command, opacity):
+            return
+        active.append(resident[command]['start'])
+    return active
+
+
+def prepare(path, quality=4096, state=None, known=None, revision='', live=False, geometry=''):
     options, values, _ = cover.wuwa_inputs(path)
     extras = cover.local_materials(path, options)
     with contextlib.ExitStack() as stack:
@@ -224,12 +327,34 @@ def prepare(path, quality=4096, state=None, known=None, revision=''):
                 mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
         for _, mesh, source in cover.ordered_meshes(options):
             slots = {}
-            selected = values.copy()
+            selected = rules.local_values(source, values)
+            source = rules.sibling_bindings(path, mesh, source, selected)
             controls, skipped = switches(path, source, selected, state or {})
+            selected = rules.variables(source, selected, rules.dependencies(source)[1])
             opacity = {}
             body = cover.draw_batches(source, selected, slots, opacity)
             if not body:
                 continue
+            active = set(slots)
+            plan = None
+            if live and controls:
+                catalog, fades = {}, {}
+                cover.batches(source, selected, catalog, opacity=fades, all_ranges=True)
+                for command, item in catalog.items():
+                    if item[0] is not None and command not in slots:
+                        slots[command] = item
+                        if command in fades:
+                            opacity[command] = fades[command]
+                body = '\n'.join(slots)
+                plan = manifest(source, selected, controls, slots, opacity, active)
+                if plan is not None:
+                    files = [f for f in library.inis(path)]
+                    files.extend(mesh.images)
+                    files.extend(mesh.buffers.values())
+                    labels = viewer_options.metadata_file(path)
+                    if labels:
+                        files.append(labels)
+                    plan['files'] = [str(f) for f in dict.fromkeys(files) if f and f.is_relative_to(path)]
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 color = bool(mesh / 'TexCoord.buf')
@@ -261,14 +386,15 @@ def prepare(path, quality=4096, state=None, known=None, revision=''):
                                 masks.setdefault(material, {})[start] = light
                                 break
                     return pack(buffers, commands, parts, materials, color, quality,
-                                opacity, masks, controls, skipped, known or {}, revision)
+                                opacity, masks, controls, skipped, known or {}, revision,
+                                plan, geometry, mesh.parent)
                 except (ValueError, struct.error):
                     continue
     raise ValueError('No usable WWMI mesh')
 
 
 def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
-         controls, skipped, known, revision):
+         controls, skipped, known, revision, plan=None, geometry='', origin=None):
     positions = (buffers / 'Position.buf').read_bytes()
     vertices = len(positions) // 12
     indices = array.array('I', (buffers / 'Index.buf').read_bytes())
@@ -292,20 +418,33 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
         ranges[start, count] = material, alpha
     if not ranges or len(ranges) > 4096:
         raise ValueError('Draw count')
+    if plan:
+        ranges = dict(sorted(ranges.items()))
     draws = []
     selected = array.array('I')
+    active = set(plan['active']) if plan else None
     for (start, count), (material, alpha) in ranges.items():
         draw = indices[start:start + count]
         if max(draw) >= vertices or len(selected) + count > 12000000:
             raise ValueError('Index range')
+        if color and material and materials[material][2] == 'eye' and materials[material][0]:
+            eye_coordinates(uv, raw, positions, indices, start, count)
+        command = f'{start} {count}'
+        visible = active is None or command in active or command not in plan['slots']
         draws.append(dict(component=parts.get((start, count)), start=start, first=len(selected),
+                          visible=visible,
                           count=count, material=material, opacity=alpha))
         selected.extend(draw)
     textures = []
-    blocks = [positions, uv.tobytes(), selected.tobytes()]
-    size = sum(map(len, blocks))
+    geometry_key = hashlib.sha256(repr((revision, origin, list(ranges), vertices, color)).encode()).hexdigest()
+    size = len(positions) + len(uv)*4 + len(selected)*4
+    blocks = [] if geometry == geometry_key else [positions, uv.tobytes(), selected.tobytes()]
+    visible = [part for part in draws if part['visible']]
+    sizes = texture_sizes(materials, visible, quality, size)
+    for part in draws:
+        part['resident'] = not part['material'] or part['material'] in sizes
     blended = {part['material'] for part in draws if part['opacity'] < 1}
-    for index, (width, height) in texture_sizes(materials, draws, quality, size).items():
+    for index, (width, height) in sizes.items():
         path, record, role = materials[index]
         bound = masks.get(index, {})
         mask = next(iter(bound.values()), None)
@@ -338,13 +477,14 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
         blocks.append(data)
     header = json.dumps(dict(vertices=vertices, uv=color, indices=len(selected),
                              parts=draws, textures=textures, controls=controls,
-                             skipped=skipped), separators=(',', ':')).encode()
+                             skipped=skipped, geometry=geometry_key, delta=geometry == geometry_key,
+                             plan=plan), separators=(',', ':')).encode()
     if len(header) + 8 + sum(map(len, blocks)) > MAX_BYTES:
         raise ValueError('Model size')
     return b''.join([struct.pack('<I', len(header)), header, bytes(-len(header) % 4), *blocks])
 
 
-def load(path, cached='', quality=4096, state=None, known=()):
+def load(path, cached='', quality=4096, state=None, known=(), live=False, geometry=''):
     if quality not in (1024, 2048, 4096):
         raise ValueError('Texture quality')
     library.safe(path, library.WU)
@@ -357,10 +497,10 @@ def load(path, cached='', quality=4096, state=None, known=()):
         return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}:{stamp}'.encode()).hexdigest()
 
     revision = fingerprint()
-    stamp = hashlib.sha256((revision + json.dumps(state or {}, sort_keys=True)).encode()).hexdigest()
+    stamp = hashlib.sha256((revision + str(live) + json.dumps(state or {}, sort_keys=True)).encode()).hexdigest()
     if not isinstance(known, dict):
         known = dict.fromkeys(known)
-    payload = b'' if stamp == cached else prepare(path, quality, state, known, revision)
+    payload = b'' if stamp == cached else prepare(path, quality, state, known, revision, live, geometry)
     if payload and fingerprint() != revision:
         raise ValueError('Model changed')
     return stamp, payload
@@ -369,7 +509,8 @@ def load(path, cached='', quality=4096, state=None, known=()):
 def run():
     request = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
     stamp, data = load(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]),
-                       request.get('state'), request.get('known', ()))
+                       request.get('state'), request.get('known', ()),
+                       request.get('live', False), request.get('geometry', ''))
     # PyInstaller's windowed executable has no sys.stdout, but QProcess supplies
     # a pipe as the Windows standard output handle.
     if sys.stdout is None:

@@ -70,7 +70,7 @@ def transparent_draws(s):
   if draw and 0<value<1:result[name]=(draw[2]+' '+draw[1],value)
  return result
 
-def batches(s,vals,slots=None,active_refs=None,opacity=None):
+def batches(s,vals,slots=None,active_refs=None,opacity=None,all_ranges=False):
  # A shader-specific pass can use its own index buffer. Prefer the
  # explicit base-buffer fallback, without running any mod commands.
  s=re.sub(r'(?im)^[ \t]*if [^\n;]*->format[^\n]*\s+run\s*=\s*commandlist[\w\\]+\s+else\s+(?=drawindexed\s*=)', 'if $hub_skip_shader_pass\nelse\n',s)
@@ -115,13 +115,13 @@ def batches(s,vals,slots=None,active_refs=None,opacity=None):
     # Alternate forward passes bind the base colour to t0, leaving the
     # previous accessory's t3 in the simulated state.
     if bind[1]=='0' and re.search(r'_d\d*$',bind[2]):bind_texture(bindings,'3',bind[2])
-  elif opacity is not None and line.startswith('run') and all(x[0] for x in stack):
+  elif opacity is not None and line.startswith('run') and (all_ranges or all(x[0] for x in stack)):
    run=re.fullmatch(r'run\s*=\s*(customshader[\w\\]+)',line)
    if run and run[1] in transparent:
     draw,alpha=transparent[run[1]]
     out.append(draw);opacity[draw]=alpha
     if slots is not None:slots[draw]=(comp,bindings.copy())
-  elif line.startswith('drawindexed') and all(x[0] for x in stack):
+  elif line.startswith('drawindexed') and (all_ranges or all(x[0] for x in stack)):
    m=re.fullmatch(r'drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0',line)
    if m and int(m[1]):
     out.append(m[2]+' '+m[1])

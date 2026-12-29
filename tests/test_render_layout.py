@@ -190,6 +190,78 @@ endif"""
             self.assertEqual(coverage_mask(path, atlas.size, regions, uv, list(range(6)), flags),
                              (None, flags))
 
+    def test_viewer_live_conditions_and_reuse(self):
+        import viewer_model as viewer
+        import viewer_rules as rules
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, False)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            ini = next(mod.rglob('starter.ini'))
+            text = ini.read_text().replace('drawindexed = 6, 6, 0', """
+if $draw_piece
+drawindexed = 6, 6, 0
+endif
+[Constants]
+global $managed_slot_id = 2
+global $active0
+global $choice = 0
+global $draw_piece = 1
+[CommandListState]
+$active0 = 1
+$draw_piece = ($choice == 0)
+[KeyChoice]
+key = P
+condition = ($active0 == 1) && $managed_slot_id == 2
+type = cycle
+$choice = 0,1
+[KeyHelp]
+key = H
+type = toggle
+$help = 1
+""")
+            ini.write_text(text)
+            with patch.object(library, 'WU', root):
+                stamp, data = viewer.load(mod, live=True)
+                size = struct.unpack_from('<I', data)[0]
+                header = json.loads(data[4:4+size])
+                self.assertEqual([x['key'] for x in header['controls']], ['choice'])
+                self.assertEqual(viewer.resident_selection(header, {'choice': 1}), [0])
+                self.assertEqual(viewer.resident_selection(header, {'choice': 0}), [0, 6])
+                known = {x['key']: x['regions'] for x in header['textures']}
+                changed, delta = viewer.load(mod, state={'choice': 1}, live=True,
+                                             known=known, geometry=header['geometry'])
+                self.assertNotEqual(stamp, changed)
+                new = json.loads(delta[4:4+struct.unpack_from('<I', delta)[0]])
+                self.assertTrue(new['delta'])
+                self.assertLess(len(delta), len(data))
+                self.assertEqual(ini.read_text(), text)
+                self.assertFalse(rules.guard('$managed_slot_id == 1', {'managed_slot_id': 2}, ''))
+                self.assertFalse(rules.guard('$active1 == 1', {'active0': 1}, ''))
+
+    def test_viewer_derived_values_are_declarative(self):
+        import viewer_rules as rules
+        source = """[CommandListState]
+if $style == 1
+$flag = 1
+else
+$flag = 0
+endif
+$draw_piece = ($flag == 1)
+[TextureOverrideComponent0]
+if $draw_piece
+drawindexed = 3, 0, 0
+endif
+"""
+        direct, used = rules.dependencies(source)
+        self.assertIn('style', used)
+        self.assertNotIn('style', direct)
+        self.assertEqual(rules.variables(source, {'style': 0}, used)['draw_piece'], 0)
+        self.assertEqual(rules.variables(source, {'style': 1}, used)['draw_piece'], 1)
+
     def test_viewer_mip_and_budget(self):
         import viewer_model as viewer
         self.assertEqual(viewer.image_size(2048, 512, 1024), (1024, 256))
