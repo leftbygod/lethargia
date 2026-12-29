@@ -106,10 +106,14 @@ def spf_config(p,packages=None):
     if folder==SP and name=='mod':continue
     f=folder/(name+suffix)
     if not f.is_file() or f.resolve()!=f or not spf.read(f):continue
-    if name=='mod':
-     # Only pair a shared declaration when exactly one package owns it.
+    if name=='mod' or folder!=p.parent:
+     # A parent declaration cannot be assigned to multiple packages.
      candidates=packages if packages is not None else folder.rglob('*')
-     if sum(q.is_relative_to(folder) and q.name.lower().endswith(('.pak','.pak.disabled')) for q in candidates)!=1:continue
+     owners=[q for q in candidates if q.is_relative_to(folder) and q.name.lower().endswith(('.pak','.pak.disabled'))]
+     if name!='mod':
+      owners=[q for q in owners if q.parent==folder or q.parent.parent==folder]
+      owners=[q for q in owners if q.name.lower().removesuffix('.disabled')==base.lower()+'.pak']
+     if len(owners)!=1:continue
     return f
  return None
 

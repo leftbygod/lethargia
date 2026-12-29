@@ -26,6 +26,26 @@ class AppUpdate(unittest.TestCase):
         self.assertIsNone(update.select(dict(self.release, draft=True), "0.1.0"))
         self.assertEqual(update.select(self.release, "0.1.0")[0], "0.1.1")
 
+    def test_release_and_build_versions(self):
+        for tag, current, expected in [
+            ("v0.1.6", "0.1.5", True),
+            ("v0.1.6", "0.1.5.2", True),
+            ("v0.1.6", "0.1.6.0", False),
+            ("v0.1.6.0", "0.1.6", False),
+            ("v0.1.6.1", "0.1.6.0", True),
+            ("v0.1.6.1", "0.1.6", True),
+            ("v0.1.6", "0.1.6.1", False),
+            ("v0.1.6.10", "0.1.6.2", True),
+        ]:
+            with self.subTest(tag=tag, current=current):
+                asset = dict(self.asset, browser_download_url=self.url.replace("v0.1.1/", tag + "/"))
+                release = dict(self.release, tag_name=tag, assets=[asset])
+                result = update.select(release, current)
+                self.assertEqual(result[0] if result else None, tag[1:] if expected else None)
+        for invalid in ("0.1", "0.1.6.01", "0.1.6.1.0", "0.1.6-beta"):
+            with self.assertRaises(ValueError):
+                update.version(invalid)
+
     def test_skip_intermediate_versions(self):
         asset = dict(self.asset, browser_download_url=self.url.replace("v0.1.1/", "v0.1.10/"))
         latest = dict(self.release, tag_name="v0.1.10", assets=[asset])

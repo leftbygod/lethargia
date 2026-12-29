@@ -19,9 +19,12 @@ LIMIT = 900 * 1024**2
 
 
 def version(text):
-    if not re.fullmatch(r"(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}", text, re.ASCII):
+    part = r"(?:0|[1-9]\d{0,5})"
+    pattern = part + r"(?:\." + part + r"){2,3}"
+    if not re.fullmatch(pattern, text, re.ASCII):
         raise ValueError("Invalid version")
-    return tuple(map(int, text.split(".")))
+    parts = tuple(map(int, text.split(".")))
+    return parts if len(parts) == 4 else parts + (0,)
 
 
 def installed():

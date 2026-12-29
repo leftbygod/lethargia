@@ -6,15 +6,12 @@ import mod_sources
 renders=concurrent.futures.ThreadPoolExecutor(1)
 
 def previews_for_card(path, color):
- stamp=None
  for mode in ([True,False] if color else [False]):
   try:
    if path.is_relative_to(SP):
     image=preview_worker.render(path,mode)
     return [image] if image else []
-   if mode and path.is_dir():stamp=modelcover.preview_stamp(path,True)
    image=modelcover.build(path,mode)
-   if image and not mode and stamp:modelcover.remember_fallback(path,image,stamp)
   except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
    continue
   if image:return [image]

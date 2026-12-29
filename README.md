@@ -57,6 +57,8 @@ WuWaBase progress codes are saved locally. Silver Palace Interactive Map support
 
 ## Local data and updates
 
+The updater treats `0.1.6` and `0.1.6.0` as the same version. Starting with this release, it also recognizes later builds such as `0.1.6.1`.
+
 Settings, browser sessions, downloads and backups are kept in the installation folder by default. To update manually, exit through the tray, run the new installer, select your existing Lethargia folder and confirm **Update**. Lethargia checks stable public GitHub releases at startup after initial setup. By default it asks before installing an update. Enable automatic installation in Settings to let Lethargia update and restart itself when idle. Select **Check for updates** in Settings to check manually without saving pending edits or closing Settings. Manual checks ask before installing updates. The app verifies the installer size and SHA-256 digest and keeps a backup of the previous version.
 
 ## Build

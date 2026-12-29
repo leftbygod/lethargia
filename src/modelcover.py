@@ -106,6 +106,8 @@ def batches(s,vals,slots=None,active_refs=None):
     if slots is not None and (comp is not None or out[-1] not in slots):slots[out[-1]]=(comp,bindings.copy())
  return '\n'.join(out)
 
+ASSET_EXTENSIONS=('.dds','.buf','.ib','.vb','.bin','.buffer','.dat','.raw')
+
 def asset_catalog(p):
  # Index real files only. INI values are lookup keys, never paths to open.
  files={}
@@ -113,7 +115,7 @@ def asset_catalog(p):
   base=P(folder)
   subs[:]=[n for n in subs if not n.upper().startswith('DISABLED') and not (base/n).lstat().st_file_attributes&1024]
   for name in names:
-   if not name.lower().endswith(('.dds','.buf','.ib','.vb','.bin','.buffer','.dat','.raw')):continue
+   if not name.lower().endswith(ASSET_EXTENSIONS):continue
    f=base/name
    if f.lstat().st_file_attributes&1024:continue
    files[f.relative_to(p)]=f
@@ -309,7 +311,7 @@ def preview_stamp(p, color, legacy=False):
       if not item.name.upper().startswith('DISABLED') and not item.is_junction():
        pending.append(P(item.path))
       continue
-     if not legacy and not item.name.lower().endswith(('.ini','.dds','.buf','.bin','.hlsl','.hlsli')):continue
+     if not legacy and not item.name.lower().endswith(ASSET_EXTENSIONS+('.ini','.hlsl','.hlsli')):continue
      info=item.stat(follow_symlinks=False)
      if info.st_file_attributes&1024:continue
      entries.append((prefix,os.path.relpath(item.path,root),info.st_size,info.st_mtime_ns))
@@ -365,16 +367,12 @@ def cached_wuwa(p,color,stamp):
    cached=json.loads(record.read_text('utf8'))
    if cached['stamp']==stamp or ('schema' not in cached and cached['stamp']==preview_stamp(p,color,True)):
     name=cached['name']
-    if name and re.fullmatch(r'[a-f0-9]{64}(?:-color)?\.png',name):
+    if name and re.fullmatch(r'[a-f0-9]{64}(?:-color)?\.png',name) and name.endswith('-color.png')==color:
      image=record.parent/name
      if image.is_file() and image.stat().st_size>8:
       if cached['stamp']!=stamp:dump(record,dict(stamp=stamp,name=name,schema=2))
       return image
  except (OSError,ValueError,TypeError,KeyError):pass
-
-def remember_fallback(p,image,stamp):
- if p.is_dir() and preview_stamp(p,True)==stamp:
-  dump(preview_record(p,True),dict(stamp=stamp,name=image.name,schema=2))
 
 def build_preview(p,color,stamp):
  record=preview_record(p,color)
@@ -927,7 +925,7 @@ def cached_preview(p,color):
   if not p.name.lower().endswith(('.pak','.pak.disabled')):return None
   state=silver_cache(p,color)
   if state and state[0].is_file() and state[0].stat().st_size>8:return state[0]
-  if color and (not state or state[0].with_suffix('.empty').is_file()):return cached_preview(p,False)
+  if color and not state:return cached_preview(p,False)
  elif p.is_dir() and p.is_relative_to(WU):
   safe(p,WU)
   return cached_wuwa(p,color,preview_stamp(p,color))
@@ -939,7 +937,7 @@ def silver_build(p,color=False):
  root=dest.parent;root.mkdir(parents=True,exist_ok=True)
  if dest.is_file():return dest
  missing=dest.with_suffix('.empty')
- if missing.is_file():return
+ if not color and missing.is_file():return
  with src.open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as original,silver_data(toc,original) as (data,chunks):
   import itertools
   choices=list(itertools.islice(silver_meshes(data),1024))
@@ -992,7 +990,7 @@ def silver_build(p,color=False):
       dest=selected[0]
       dump(record,[str(pair[0]) for pair in used])
      part=root/(uuid.uuid4().hex+'.tmp');part.write_bytes(res.stdout);os.replace(part,dest);return dest
- if not choices or color:
+ if not choices and not color:
   current=silver_cache(p,color)
   if current and current[0]==dest:missing.touch()
 

@@ -419,6 +419,15 @@ class Setup : Form
         }
     }
 
+    static Version PackageVersion(string text)
+    {
+        var version = new Version(text);
+        if (version.Build < 0) throw new InvalidDataException();
+        return version.Revision < 0
+            ? new Version(version.Major, version.Minor, version.Build, 0)
+            : version;
+    }
+
     static void ReplaceFiles(string root, string expected, bool upgrade)
     {
         var stage = Path.Combine(root,".setup-" + Guid.NewGuid().ToString("N"));
@@ -429,9 +438,9 @@ class Setup : Form
         try {
             Extract(stage);
             if (upgrade) {
-                var installed = new Version(File.ReadAllText(Path.Combine(root,"version.txt")).Trim());
-                var next = new Version(File.ReadAllText(Path.Combine(stage,"version.txt")).Trim());
-                if (expected != null && next.ToString() != expected) throw new InvalidDataException();
+                var installed = PackageVersion(File.ReadAllText(Path.Combine(root,"version.txt")).Trim());
+                var next = PackageVersion(File.ReadAllText(Path.Combine(stage,"version.txt")).Trim());
+                if (expected != null && next != PackageVersion(expected)) throw new InvalidDataException();
                 if (next <= installed)
                     throw new IOException("Installed version " + installed + " is already up to date.");
             }

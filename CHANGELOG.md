@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.6
+
+- The updater now supports three-part releases and four-part builds. This release installs as 0.1.6.0 and can receive subsequent builds such as 0.1.6.1.
+- Fixed Silver Palace presets and toggles when PAK files in different folders share a name and only one has a matching SPF configuration.
+- Retry color previews after temporary rendering failures in both games.
+- Refresh WuWa previews when additional mesh buffers, including IB and VB files, change.
+
 ## 0.1.5
 
 - Show cached previews immediately in both games. Render color first, with monochrome on demand or as a fallback. Run Silver Palace model and hotkey scans in a low-priority process and clean up obsolete generated previews after seven days.
