@@ -148,6 +148,48 @@ $style = 0,1,2
                 self.assertNotEqual(hidden['textures'][0]['key'], default['textures'][0]['key'])
                 self.assertEqual(ini.read_bytes(), original)
 
+    def test_viewer_labels_follow_ini_order_and_visibility(self):
+        import viewer_options as options
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            gui = root / 'GUI'
+            gui.mkdir()
+            (gui / 'texts.txt').write_text("""[parts]
+名称 | Necklace | jewel | K | 一,二,三 | Choker, Chain, Hidden | 2
+名称 | Veil | veil | V | 一,二 | Shown, Hidden | 1
+""", encoding='utf-8')
+            metadata = options.parts(root)
+            state = [('0',), ('1',), ('2',)]
+            def describe(key, states, source=''):
+                return options.describe(source, {}, [key], states, key, ('', ''), metadata)
+            self.assertEqual(describe('jewel_f1', state)['options'], ['Choker', 'Chain', 'Hidden'])
+            self.assertEqual(describe('jewel_f2', state[::-1])['options'], [])
+            self.assertEqual(describe('veil_f1', state[:2])['on'], 0)
+            source = """[textureoverridecomponent1]
+if $cape == 1
+drawindexed = 3, 0, 0
+endif"""
+            self.assertEqual(describe('cape', state[:2], source)['on'], 1)
+            self.assertIsNone(describe('color', state[:2])['on'])
+
+    def test_viewer_mixed_atlas_masks_only_decal_ranges(self):
+        from PIL import Image, ImageDraw
+        from viewer_model import coverage_mask
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'atlas.png'
+            atlas = Image.new('RGB', (64, 64), (120, 45, 99))
+            draw = ImageDraw.Draw(atlas)
+            draw.rectangle((0, 0, 31, 63), fill=(0, 0, 123))
+            draw.rectangle((10, 0, 19, 63), fill=(255, 90, 123))
+            atlas.save(path)
+            uv = [0, 0, .48, 0, 0, .95, .51, 0, .95, 0, .51, .95]
+            regions = [dict(start=i, first=i, count=3) for i in (0, 3)]
+            mask, flags = coverage_mask(path, atlas.size, regions, uv, list(range(6)), None)
+            self.assertEqual(flags, {'0': True, '3': False})
+            self.assertEqual(mask[10], 255)
+            self.assertEqual(coverage_mask(path, atlas.size, regions, uv, list(range(6)), flags),
+                             (None, flags))
+
     def test_viewer_mip_and_budget(self):
         import viewer_model as viewer
         self.assertEqual(viewer.image_size(2048, 512, 1024), (1024, 256))

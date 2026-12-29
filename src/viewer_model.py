@@ -13,6 +13,7 @@ import tempfile
 
 import library
 import modelcover as cover
+import viewer_options
 
 MAX_BYTES = 192 * 1024**2
 
@@ -119,8 +120,11 @@ def switches(path, source, values, state):
     if 'managed_slot_id' in context:
         context['preview_slot'] = context['managed_slot_id']
     controls = []
+    seen = set()
     unsupported = []
-    rows = cycles(path, preview=True, unsupported=unsupported)
+    comments = {}
+    authored = viewer_options.parts(path)
+    rows = cycles(path, preview=True, unsupported=unsupported, comments=comments)
     skipped = bool(unsupported)
     if len(rows) > 128:
         skipped = True
@@ -139,6 +143,10 @@ def switches(path, source, values, state):
             skipped = True
             continue
         key = ','.join(names)
+        if key in seen:
+            skipped = True
+            continue
+        seen.add(key)
         current = next((i for i, row in enumerate(states)
                         if all(values.get(k) == float(v) for k, v in zip(names, row))), -1)
         if key in state:
@@ -146,36 +154,68 @@ def switches(path, source, values, state):
             if type(current) is not int or not 0 <= current < len(states):
                 raise ValueError('Switch state')
             values.update(zip(names, map(float, states[current])))
-        controls.append(dict(key=key, name=name, hot=hot, current=current, count=len(states)))
+        display = viewer_options.describe(source, values, names, states, name, comments[keys], authored)
+        controls.append(dict(key=key, hot=hot, current=current, count=len(states), **display))
     return controls, skipped
 
 
-def coverage_mask(path, size):
-    """A bound, matching light map can carry a stencil in red. Reject
-    ordinary light maps with varying material channels or smooth gradients."""
+def is_stencil(image, uv, indices, part):
+    """Sample interiors, since vertices alone mostly land on the transparent border."""
+    width, height = image.size
+    pixels = image.load()
+    start, count = part['first'], part['count']
+    low = high = blank = total = 0
+    blue_min, blue_max = 255, 0
+    for pos in range(start, start + count, 3 * max(1, count // 3072)):
+        a, b, c = (i * 2 for i in indices[pos:pos + 3])
+        for x, y, z in ((1, 1, 1), (4, 1, 1), (1, 4, 1), (1, 1, 4)):
+            u = (uv[a] * x + uv[b] * y + uv[c] * z) / (x + y + z)
+            v = (uv[a + 1] * x + uv[b + 1] * y + uv[c + 1] * z) / (x + y + z)
+            r, g, blue = pixels[int(u % 1 * width), int(v % 1 * height)][:3]
+            low += r <= 16
+            high += r >= 239
+            blank += r <= 16 and g <= 16
+            blue_min = min(blue_min, blue)
+            blue_max = max(blue_max, blue)
+            total += 1
+    return (min(low, high) >= total * .04 and low + high >= total * .78
+            and blank >= low * .9 and blue_max - blue_min <= 40)
+
+
+def coverage_mask(path, size, regions, uv, indices, known):
+    """Use a bound light map's red channel only on UV ranges with a stencil.
+    A single atlas may contain both solid fabric and cutout accessories."""
     from PIL import Image
+    if not path or not uv:
+        return None, {}
+    ranges = {str(part['start']): part for part in regions}
+    if known is not None and ranges.keys() <= known.keys():
+        return None, known
     try:
         with Image.open(path) as image:
-            if image.width * image.height > 4096**2:
-                return
+            if image.width * image.height > 4096**2 or len(image.getbands()) < 3:
+                return None, {}
             if image.width * size[1] != image.height * size[0]:
-                return
-            channels = image.getextrema()
-            if len(channels) < 3 or any(hi - lo > 8 for lo, hi in channels[1:]):
-                return
+                return None, {}
             red = image.getchannel(0)
+            channels = image.getextrema()
             histogram = red.histogram()
             pixels = image.width * image.height
-            if min(histogram[0], histogram[255]) < pixels * .05:
-                return
-            if histogram[0] + histogram[255] < pixels * .8:
-                return
-            return red.resize(size, Image.Resampling.BOX).tobytes()
+            flat = (all(hi - lo <= 8 for lo, hi in channels[1:]) and
+                    min(histogram[0], histogram[255]) >= pixels * .05 and
+                    histogram[0] + histogram[255] >= pixels * .8)
+            matches = dict(known or {})
+            for start, part in ranges.items():
+                if start not in matches:
+                    matches[start] = flat or is_stencil(image, uv, indices, part)
+            if any(matches[start] for start in ranges):
+                return red.resize(size, Image.Resampling.BOX).tobytes(), matches
+            return None, matches
     except (OSError, ValueError, Image.DecompressionBombError):
-        return
+        return None, {}
 
 
-def prepare(path, quality=4096, state=None, known=(), revision=''):
+def prepare(path, quality=4096, state=None, known=None, revision=''):
     options, values, _ = cover.wuwa_inputs(path)
     extras = cover.local_materials(path, options)
     with contextlib.ExitStack() as stack:
@@ -206,15 +246,22 @@ def prepare(path, quality=4096, state=None, known=(), revision=''):
                                                       folder, color, parts, materials, extras)
                 try:
                     masks = {}
-                    for command, (_, bindings) in slots.items():
-                        diffuse = mesh.refs.get(bindings.get('diffuse'))
-                        light = mesh.refs.get(bindings.get('lightmap'))
-                        if (diffuse and light and diffuse.parent == light.parent and
-                                diffuse.stem.lower().endswith('_d') and
-                                light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
-                            masks[diffuse] = light
+                    for line in commands.splitlines() if color else ():
+                        start, count, material = map(int, line.split()[:3])
+                        if not material:
+                            continue
+                        diffuse = materials[material][0]
+                        if not diffuse or not diffuse.stem.lower().endswith('_d'):
+                            continue
+                        bindings = slots.get(f'{start} {count}', (None, {}))[1]
+                        for name in bindings.values():
+                            light = mesh.refs.get(name)
+                            if (light and diffuse.parent == light.parent and
+                                    light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
+                                masks.setdefault(material, {})[start] = light
+                                break
                     return pack(buffers, commands, parts, materials, color, quality,
-                                opacity, masks, controls, skipped, known, revision)
+                                opacity, masks, controls, skipped, known or {}, revision)
                 except (ValueError, struct.error):
                     continue
     raise ValueError('No usable WWMI mesh')
@@ -251,7 +298,7 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
         draw = indices[start:start + count]
         if max(draw) >= vertices or len(selected) + count > 12000000:
             raise ValueError('Index range')
-        draws.append(dict(component=parts.get((start, count)), first=len(selected),
+        draws.append(dict(component=parts.get((start, count)), start=start, first=len(selected),
                           count=count, material=material, opacity=alpha))
         selected.extend(draw)
     textures = []
@@ -260,18 +307,28 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
     blended = {part['material'] for part in draws if part['opacity'] < 1}
     for index, (width, height) in texture_sizes(materials, draws, quality, size).items():
         path, record, role = materials[index]
-        mask = masks.get(path)
-        identity = (revision, path or role, mask, width, height, index in blended)
+        bound = masks.get(index, {})
+        mask = next(iter(bound.values()), None)
+        source = hashlib.sha256(repr((revision, path or role)).encode()).hexdigest()
+        identity = (source, mask, width, height, index in blended)
         key = hashlib.sha256(repr(identity).encode()).hexdigest()
-        info = dict(id=index, width=width, height=height, key=key, fallback=role if not path else None)
+        regions = [part for part in draws if part['material'] == index and part['start'] in bound]
+        coverage, matches = coverage_mask(mask, (width, height), regions, uv, selected, known.get(key))
+        for part in regions:
+            part['masked'] = matches.get(str(part['start']), False)
+        info = dict(id=index, width=width, height=height, key=key, fallback=role if not path else None,
+                    regions=matches, source=source)
         textures.append(info)
-        if key in known:
+        # A newly visible range can require coverage in an atlas which
+        # previously contained only opaque draws. Refresh that texture once.
+        old_regions = known.get(key)
+        if key in known and (not matches or (old_regions is not None and
+                                             any(matches.values()) == any(old_regions.values()))):
             info['reuse'] = True
             continue
         data = read_pixels(path, record, (width, height)) if path else cover.neutral_material(role)
         if not data or len(data) != width * height * 4:
             raise ValueError('Texture size')
-        coverage = coverage_mask(mask, (width, height)) if mask else None
         if coverage:
             data = bytearray(data)
             data[3::4] = coverage
@@ -295,11 +352,15 @@ def load(path, cached='', quality=4096, state=None, known=()):
         raise ValueError('WWMI folder')
 
     def fingerprint():
-        return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}'.encode()).hexdigest()
+        labels = viewer_options.metadata_file(path)
+        stamp = labels.stat().st_mtime_ns if labels else 0
+        return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}:{stamp}'.encode()).hexdigest()
 
     revision = fingerprint()
     stamp = hashlib.sha256((revision + json.dumps(state or {}, sort_keys=True)).encode()).hexdigest()
-    payload = b'' if stamp == cached else prepare(path, quality, state, set(known), revision)
+    if not isinstance(known, dict):
+        known = dict.fromkeys(known)
+    payload = b'' if stamp == cached else prepare(path, quality, state, known, revision)
     if payload and fingerprint() != revision:
         raise ValueError('Model changed')
     return stamp, payload

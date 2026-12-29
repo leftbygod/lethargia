@@ -47,17 +47,90 @@ async function startRenderer() {
     return 'WebGL 2 ' + name;
 }
 
-function clearParts() {
+let pulse = null;
+
+function clearHighlight() {
+    if (!pulse) return;
+    cancelAnimationFrame(pulse.frame);
+    for (const mesh of pulse.meshes) {
+        scene.remove(mesh);
+        mesh.material.dispose();
+        if (mesh.userData.removed) mesh.geometry.dispose();
+    }
+    for (const texture of pulse.retired) texture.dispose();
+    pulse = null;
+}
+window.clearHighlight = () => {
+    if (pulse) {
+        clearHighlight();
+        draw();
+    }
+};
+
+function rangeKey(part) {
+    return part.component + ':' + part.start + ':' + part.count;
+}
+
+function signature(mesh) {
+    const material = mesh.material;
+    return [material.map?.userData.source, material.opacity, material.alphaTest].join(':');
+}
+
+function highlightChanges(removed, added, previous) {
+    if (!removed.size && !added.length) return;
+    const meshes = [];
+    const retired = new Set();
+    function overlay(source, gone) {
+        const material = new THREE.MeshBasicMaterial({
+            color: gone ? 0xffae80 : 0x86dfff,
+            transparent: true, opacity: 0.6, side: THREE.DoubleSide,
+            depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1, toneMapped: false
+        });
+        if (source.material.alphaTest) {
+            material.map = source.material.map;
+            material.alphaTest = source.material.alphaTest * material.opacity;
+            if (gone && previous.delete(material.map.userData.key)) retired.add(material.map);
+        }
+        const mesh = new THREE.Mesh(source.geometry, material);
+        mesh.userData.removed = gone;
+        mesh.renderOrder = 10;
+        mesh.frustumCulled = false;
+        scene.add(mesh);
+        meshes.push(mesh);
+    }
+    for (const mesh of removed.values()) overlay(mesh, true);
+    for (const mesh of added) overlay(mesh, false);
+    const start = performance.now();
+    pulse = { meshes, retired, frame: 0 };
+    function fade(time) {
+        if (!pulse || closed) return;
+        const remaining = Math.min(1, 1 - (time - start) / 650);
+        if (remaining <= 0) {
+            clearHighlight();
+        } else {
+            for (const mesh of meshes) {
+                mesh.material.opacity = 0.6 * remaining;
+                if (mesh.material.map) mesh.material.alphaTest = 0.5 * mesh.material.opacity;
+            }
+            pulse.frame = requestAnimationFrame(fade);
+        }
+        draw();
+    }
+    pulse.frame = requestAnimationFrame(fade);
+}
+
+function clearParts(keep = false) {
     for (const part of parts) {
         scene.remove(part);
-        part.geometry.dispose();
+        if (!keep) part.geometry.dispose();
     }
     for (const material of materials.values()) material.dispose();
     materials.clear();
     parts.length = 0;
 }
 
-function readModel(buffer) {
+function readModel(buffer, highlight) {
     const length = new DataView(buffer).getUint32(0, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
     let offset = 4 + Math.ceil(length / 4) * 4;
@@ -93,7 +166,7 @@ function readModel(buffer) {
     const blended = new Set(meta.parts.filter(p => p.opacity < 1).map(p => p.material));
     const previous = new Map([...textures.values()].map(t => [t.userData.key, t]));
     const next = new Map();
-    for (const { id, width, height, clip, key, reuse } of meta.textures) {
+    for (const { id, width, height, clip, key, reuse, source } of meta.textures) {
         if (reuse) {
             if (!previous.has(key)) throw new Error('mesh');
             next.set(id, previous.get(key));
@@ -117,7 +190,8 @@ function readModel(buffer) {
         const texture = new THREE.DataTexture(data, width, height);
         texture.anisotropy = anisotropy;
         texture.userData.key = key;
-        texture.userData.cutout = clip !== 0;
+        texture.userData.source = source;
+        texture.userData.cutout = clip === 1 || clip === 2;
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
         texture.magFilter = THREE.LinearFilter;
@@ -127,8 +201,10 @@ function readModel(buffer) {
         next.set(id, texture);
     }
     if (offset !== buffer.byteLength) throw new Error('mesh');
-    clearParts();
-    for (const texture of previous.values()) texture.dispose();
+    clearHighlight();
+    const old = highlight ? new Map(parts.map(mesh => [rangeKey(mesh.userData), mesh])) : null;
+    const added = highlight ? [] : null;
+    clearParts(!!old);
     textures.clear();
     for (const [id, texture] of next) textures.set(id, texture);
     const geometry = new THREE.BufferGeometry();
@@ -137,12 +213,12 @@ function readModel(buffer) {
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeVertexNormals();
     for (const part of meta.parts) {
-        const key = part.material + ':' + part.opacity;
+        const key = part.material + ':' + part.opacity + ':' + part.masked;
         if (!materials.has(key)) {
             materials.set(key, new THREE.MeshStandardMaterial({
                 color: part.material ? 0xffffff : 0xb5b7bc, side: THREE.DoubleSide,
                 map: textures.get(part.material) ?? null,
-                alphaTest: textures.get(part.material)?.userData.cutout ? 0.5 : 0,
+                alphaTest: part.masked || textures.get(part.material)?.userData.cutout ? 0.5 : 0,
                 roughness: 1, transparent: part.opacity < 1, opacity: part.opacity,
                 depthWrite: part.opacity === 1
             }));
@@ -156,7 +232,18 @@ function readModel(buffer) {
         mesh.userData = part;
         scene.add(mesh);
         parts.push(mesh);
+        if (old) {
+            const id = rangeKey(part);
+            const prior = old.get(id);
+            if (!prior || signature(prior) !== signature(mesh)) added.push(mesh);
+            if (prior) {
+                prior.geometry.dispose();
+                old.delete(id);
+            }
+        }
     }
+    if (old) highlightChanges(old, added, previous);
+    for (const texture of previous.values()) texture.dispose();
 }
 
 function lightScene() {
@@ -199,6 +286,7 @@ window.disposeViewer = () => {
     cancelAnimationFrame(frame);
     window.removeEventListener('resize', resize);
     controls?.dispose();
+    clearHighlight();
     clearParts();
     for (const texture of textures.values()) texture.dispose();
     scene.clear();
@@ -212,17 +300,17 @@ window.disposeViewer = () => {
 };
 window.addEventListener('pagehide', window.disposeViewer);
 
-async function loadModel(path) {
+async function loadModel(path, highlight = false) {
     const response = await fetch(path);
     if (!response.ok) throw new Error('mesh');
     const buffer = await response.arrayBuffer();
     if (closed) return;
-    readModel(buffer);
+    readModel(buffer, highlight);
 }
 
-window.updateModel = async generation => {
+window.updateModel = async (generation, highlight) => {
     try {
-        await loadModel('./model-' + generation + '.bin');
+        await loadModel('./model-' + generation + '.bin', highlight);
         if (closed) return;
         await renderer.renderAsync(scene, camera);
         if (!closed) report('updated ' + generation);

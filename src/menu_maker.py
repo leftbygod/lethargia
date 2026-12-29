@@ -2,7 +2,7 @@ from language import tr_msg
 from widgets import *
 import struct
 # Share the author's namespace so paths containing spaces stay out of expressions.
-def cycles(p,preview=False,unsupported=None):
+def cycles(p,preview=False,unsupported=None,comments=None):
  out=[];seen=set()
  for f in inis(p):
   if f.parent.name=='LethargiaPanel':continue
@@ -44,6 +44,11 @@ def cycles(p,preview=False,unsupported=None):
    name=m[1].strip() or keys[0][1:]
    name=LABEL.get(name.lower(),re.sub('([a-z])([A-Z])',r'\1 \2',name).replace('_',' '))
    hot=pretty_key(data['key']) if preview else ' + '.join(x for x in data['key'].upper().replace('VK_','').split() if not x.startswith('NO_'))
+   if comments is not None:
+    prefix=s[max(0,m.start()-160):m.start()]
+    note=re.search(r'(?:^|\n)[ \t]*;[ \t]*([^\r\n;]{2,64})\s*$',prefix)
+    values=re.search(r'(?im)^[ \t]*\$\w+\s*=\s*[^;\n]+;[ \t]*([^\r\n;]{2,160})',m[2])
+    comments[keys]=(note[1].strip() if note else '',values[1].strip() if values else '')
    out.append((name,hot,keys,states,ns,cond))
  return out
 

@@ -7,13 +7,13 @@ from PySide6.QtCore import QBuffer, QFile, QIODevice, QProcess, QTimer, QUrl, Qt
 from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestJob,
                                    QWebEngineUrlScheme, QWebEngineUrlSchemeHandler)
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget
+from PySide6.QtGui import QColor, QKeySequence, QShortcut, QPainter
+from PySide6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget, QCheckBox, QFrame
 
 from language import tr_msg
 from flatui import CenterCombo
 from library import BASE, clean, title
-from widgets import QDialog, btn, label, row, stack
+from widgets import QDialog, area, btn, clear, label, row, stack
 
 SCHEME = b'lethargia-view'
 URL = QUrl('lethargia-view://local/index.html')
@@ -65,13 +65,68 @@ class Page(QWebEnginePage):
                 window.report(message[7:])
 
 
+class Switch(QCheckBox):
+    def __init__(self):
+        super().__init__()
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(38, 24)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        on = self.isChecked()
+        painter.setBrush(QColor('#a9c1f3' if on else '#464a53'))
+        painter.drawRoundedRect(1, 2, 36, 20, 10, 10)
+        painter.setBrush(QColor('#1e2635' if on else '#d3d5dc'))
+        painter.drawEllipse(19 if on else 5, 6, 12, 12)
+
+
+class Option(QFrame):
+    def __init__(self, control, select):
+        super().__init__()
+        self.setStyleSheet('Option { background:#202226; border-radius:7px; }')
+        layout = stack(self, 10, 5)
+        heading = row(layout)
+        name = tr_msg(control['name'])
+        label(heading, name, 'strong', True, 1)
+        label(heading, control['hot'], 'dim')
+        self.labels = [tr_msg(value) for value in control['options']]
+        if not self.labels:
+            self.labels = [tr_msg('Вариант {number}', number=i+1) for i in range(control['count'])]
+        self.on = control['on']
+        if self.on is not None:
+            line = row(layout)
+            self.caption = label(line, '', 'dim', False, 1)
+            self.field = Switch()
+            self.field.setAccessibleName(name)
+            line.addWidget(self.field)
+            self.field.clicked.connect(lambda checked: select(self.on if checked else 1 - self.on))
+        else:
+            self.field = CenterCombo()
+            self.field.setMinimumWidth(0)
+            self.field.addItems(self.labels)
+            self.field.setAccessibleName(name)
+            layout.addWidget(self.field)
+            self.field.activated.connect(select)
+        self.update_state(control['current'])
+
+    def update_state(self, index):
+        self.field.setToolTip(self.labels[index] if index >= 0 else '–')
+        if self.on is None:
+            self.field.setCurrentIndex(index)
+        else:
+            self.field.setChecked(index == self.on)
+            self.caption.setText(self.field.toolTip())
+
+
 class Viewer(QDialog):
     def __init__(self, owner, path):
         super().__init__(owner)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle('3D  ·  Alpha  /  ' + title(path))
-        self.setMinimumSize(680, 480)
-        self.resize(960, 760)
+        self.setMinimumSize(760, 480)
+        self.resize(1120, 760)
         self.view = None
         self.profile = None
         self.closing = False
@@ -81,12 +136,13 @@ class Viewer(QDialog):
         layout = stack(self, 12, 8)
         self.state = {}
         self.controls = []
-        self.known = []
+        self.known = {}
         self.shortcuts = []
         self.generation = 0
         self.screen = QStackedLayout()
         self.screen.setStackingMode(QStackedLayout.StackAll)
-        layout.addLayout(self.screen, 1)
+        viewport = row(layout)
+        viewport.addLayout(self.screen, 1)
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setObjectName('dim')
@@ -95,27 +151,28 @@ class Viewer(QDialog):
         self.status.setAlignment(Qt.AlignCenter)
         self.status.setStyleSheet('background:#151618')
         self.switch_panel = QWidget()
-        layout.addWidget(self.switch_panel)
-        switches = stack(self.switch_panel, h=True)
-        label(switches, tr_msg('Переключатели'))
-        self.selector = CenterCombo()
-        switches.addWidget(self.selector, 1)
-        self.selector.currentIndexChanged.connect(self.show_state)
-        self.previous = btn(switches, '‹', lambda: self.step(-1))
-        self.current = label(switches, '', 'dim')
-        self.current.setAlignment(Qt.AlignCenter)
-        self.current.setFixedWidth(64)
-        self.next = btn(switches, '›', lambda: self.step(1))
-        for button, text in ((self.previous, 'Назад'), (self.next, 'Далее')):
-            button.setFixedWidth(36)
-            button.setToolTip(tr_msg(text))
-            button.setAccessibleName(tr_msg(text))
-        self.notice = label(switches, tr_msg('Только в 3D'), 'dim')
+        self.switch_panel.setFixedWidth(258)
+        viewport.addWidget(self.switch_panel)
+        self.items = {}
+        switches = stack(self.switch_panel, space=7)
+        heading = row(switches)
+        label(heading, tr_msg('Переключатели'), 'strong', False, 1)
+        self.notice = label(heading, tr_msg('Только в 3D'), 'dim')
+        self.options = area(switches, 6)
         self.switch_panel.hide()
         self.unsupported = label(layout, tr_msg('Часть переключателей зависит от игры или не поддерживается.'),
                                  'dim', True)
         self.unsupported.hide()
         actions = row(layout)
+        self.panel_button = btn(actions, tr_msg('Переключатели'), self.toggle_panel, '', True)
+        self.panel_button.setChecked(True)
+        self.panel_button.hide()
+        self.highlight = btn(actions, tr_msg('Подсветка изменений'), self.toggle_highlight, '', True)
+        for button in (self.panel_button, self.highlight):
+            button.setStyleSheet('QPushButton:checked {color:#dae2ff;background:#2c3445;border-color:#53617c;}')
+        self.highlight.setChecked(getattr(owner, 'viewer_highlight', False))
+        self.highlight.setToolTip(tr_msg('Кратко подсвечивать изменившиеся части модели'))
+        self.highlight.hide()
         label(actions, tr_msg('ЛКМ — вращение   ·   Колесо — масштаб   ·   ПКМ — перемещение'),
               'dim', True, 1)
         self.quality = CenterCombo()
@@ -138,8 +195,10 @@ class Viewer(QDialog):
 
     def start_load(self):
         self.discard()
-        self.known = []
+        self.known = {}
         self.switch_panel.hide()
+        self.panel_button.hide()
+        self.highlight.hide()
         self.unsupported.hide()
         self.reset.setEnabled(False)
         self.status.setText(tr_msg('Подготовка модели…'))
@@ -148,24 +207,26 @@ class Viewer(QDialog):
         self.approximation.hide()
         self.request(self.state)
 
-    def show_state(self, index):
-        if index < 0:
+    def toggle_panel(self):
+        expanded = self.panel_button.isChecked()
+        self.switch_panel.setVisible(expanded and bool(self.controls))
+        self.panel_button.setToolTip(tr_msg('Скрыть переключатели' if expanded else 'Показать переключатели'))
+
+    def toggle_highlight(self):
+        self.parent().viewer_highlight = self.highlight.isChecked()
+        if self.view and not self.highlight.isChecked():
+            self.page.runJavaScript('window.clearHighlight()')
+
+    def select(self, index, value):
+        if self.timeout.isActive() or not self.view or not self.reset.isEnabled():
             return
         control = self.controls[index]
-        self.selector.setToolTip(self.selector.currentText())
-        current = control['current']
-        self.current.setText(f"{current + 1 if current >= 0 else '–'} / {control['count']}")
-
-    def step(self, direction):
-        if self.timeout.isActive() or not self.view:
+        if control['current'] == value:
             return
-        control = self.controls[self.selector.currentIndex()]
-        current = control['current']
-        index = (current + direction) % control['count'] if current >= 0 else (0 if direction > 0 else control['count'] - 1)
         self.switch_panel.setEnabled(False)
         self.notice.setText(tr_msg('Смена варианта…'))
         state = self.state.copy()
-        state[control['key']] = index
+        state[control['key']] = value
         self.request(state)
 
     def request(self, state):
@@ -216,7 +277,8 @@ class Viewer(QDialog):
         if self.view:
             self.assets.path = f'/model-{self.generation}.bin'
             self.assets.data = data
-            self.page.runJavaScript(f'window.updateModel({self.generation})')
+            highlight = 'true' if self.highlight.isChecked() else 'false'
+            self.page.runJavaScript(f'window.updateModel({self.generation}, {highlight})')
             return
         self.set_controls()
         self.profile = QWebEngineProfile(QApplication.instance())
@@ -245,15 +307,24 @@ class Viewer(QDialog):
             self.failed(tr_msg('Не удалось загрузить модель из этого мода.'))
 
     def set_controls(self):
-        previous = self.selector.currentData()
-        self.selector.clear()
-        self.controls = self.metadata['controls']
-        for control in self.controls:
-            name = tr_msg(control['name'])
-            self.selector.addItem(f"{control['hot']}  ·  {name}", control['key'])
-        self.selector.setCurrentIndex(max(0, self.selector.findData(previous)))
-        self.bind_shortcuts()
-        self.switch_panel.setVisible(bool(self.controls))
+        controls = self.metadata['controls']
+        layout_changed = ([{k: v for k, v in c.items() if k != 'current'} for c in controls] !=
+                          [{k: v for k, v in c.items() if k != 'current'} for c in self.controls])
+        self.controls = controls
+        if layout_changed:
+            clear(self.options)
+            self.items.clear()
+            for index, control in enumerate(controls):
+                item = Option(control, lambda value, i=index: self.select(i, value))
+                self.items[control['key']] = item
+                self.options.addWidget(item)
+            self.options.addStretch()
+            self.bind_shortcuts()
+        for control in controls:
+            self.items[control['key']].update_state(control['current'])
+        self.panel_button.setVisible(bool(controls))
+        self.highlight.setVisible(bool(controls))
+        self.toggle_panel()
         self.unsupported.setVisible(self.metadata['skipped'])
         self.approximation.setVisible(any(t['fallback'] for t in self.metadata['textures']))
         self.notice.setText(tr_msg('Только в 3D'))
@@ -276,14 +347,14 @@ class Viewer(QDialog):
             self.shortcuts.append(shortcut)
 
     def activate(self, index):
-        if self.switch_panel.isVisible() and self.switch_panel.isEnabled() and self.reset.isEnabled():
-            self.selector.setCurrentIndex(index)
-            self.step(1)
+        if self.switch_panel.isEnabled() and self.reset.isEnabled():
+            control = self.controls[index]
+            self.select(index, (control['current'] + 1) % control['count'])
 
     def finish_load(self):
         self.timeout.stop()
         self.state = self.pending
-        self.known = [t['key'] for t in self.metadata['textures']]
+        self.known = {t['key']: t['regions'] for t in self.metadata['textures']}
         self.assets.data = None
         self.switch_panel.setEnabled(True)
         self.status.hide()
@@ -321,11 +392,15 @@ class Viewer(QDialog):
         if (failed_worker and self.view and self.reset.isEnabled() and self.pending is not self.state
                 and not isinstance(message, str)):
             self.switch_panel.setEnabled(True)
+            for control in self.controls:
+                self.items[control['key']].update_state(control['current'])
             self.notice.setText(tr_msg('Не удалось показать этот вариант.'))
             return
         self.reset.setEnabled(False)
         self.discard()
         self.switch_panel.hide()
+        self.panel_button.hide()
+        self.highlight.hide()
         self.unsupported.hide()
         self.status.setText(message if isinstance(message, str)
                             else tr_msg('Не удалось загрузить модель из этого мода.'))
