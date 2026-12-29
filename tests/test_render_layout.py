@@ -100,6 +100,54 @@ class LayoutTests(unittest.TestCase):
                 self.assertNotEqual(changed, payload)
                 self.assertEqual(len(json.loads(changed[4:4+struct.unpack_from('<I', changed)[0]])['textures']), 1)
 
+    def test_viewer_switches_and_transparency_are_local(self):
+        import viewer_model
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, False, filtered=True)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            ini = next(mod.rglob('starter.ini'))
+            text = ini.read_text().replace('if $style == 1', 'if $style == 2')
+            text = text.replace('drawindexed = 6, 6, 0', """
+if $style == 0
+drawindexed = 6, 6, 0
+else if $style == 1
+run = CustomShaderFabric
+endif
+[CustomShaderFabric]
+blend = ADD BLEND_FACTOR INV_BLEND_FACTOR
+blend_factor[0] = 0.75
+blend_factor[1] = 0.75
+blend_factor[2] = 0.75
+drawindexed = 6, 6, 0
+[KeyStyle]
+key = P
+type = cycle
+$style = 0,1,2
+""")
+            ini.write_text(text)
+            original = ini.read_bytes()
+            with patch.object(library, 'WU', root):
+                def header(state, known=()):
+                    stamp, data = viewer_model.load(mod, state=state, known=known)
+                    size = struct.unpack_from('<I', data)[0]
+                    return stamp, json.loads(data[4:4+size])
+                stamp, default = header({})
+                self.assertEqual(default['controls'][0]['count'], 3)
+                self.assertEqual(default['parts'][1]['opacity'], 1)
+                known = [texture['key'] for texture in default['textures']]
+                changed, alternative = header({'style': 1}, known)
+                self.assertNotEqual(stamp, changed)
+                self.assertEqual(alternative['parts'][1]['opacity'], .75)
+                self.assertTrue(any(t.get('reuse') for t in alternative['textures']))
+                _, hidden = header({'style': 2})
+                self.assertEqual(len(hidden['parts']), 1)
+                self.assertNotEqual(hidden['textures'][0]['key'], default['textures'][0]['key'])
+                self.assertEqual(ini.read_bytes(), original)
+
     def test_viewer_mip_and_budget(self):
         import viewer_model as viewer
         self.assertEqual(viewer.image_size(2048, 512, 1024), (1024, 256))

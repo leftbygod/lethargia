@@ -2,7 +2,7 @@ import * as THREE from './three.webgpu.min.js';
 import { OrbitControls } from './OrbitControls.js';
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x17191d);
+scene.background = new THREE.Color(0x151618);
 const camera = new THREE.PerspectiveCamera(36, 1, 0.01, 2000);
 const textures = new Map(), materials = new Map(), parts = [];
 const bounds = new THREE.Box3();
@@ -47,6 +47,16 @@ async function startRenderer() {
     return 'WebGL 2 ' + name;
 }
 
+function clearParts() {
+    for (const part of parts) {
+        scene.remove(part);
+        part.geometry.dispose();
+    }
+    for (const material of materials.values()) material.dispose();
+    materials.clear();
+    parts.length = 0;
+}
+
 function readModel(buffer) {
     const length = new DataView(buffer).getUint32(0, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
@@ -67,6 +77,7 @@ function readModel(buffer) {
         position[i + 2] = y;
     }
     const point = new THREE.Vector3();
+    bounds.makeEmpty();
     for (const index of indices) {
         point.fromArray(position, index * 3);
         if (!Number.isFinite(point.lengthSq()) || point.lengthSq() > 750000) throw new Error('mesh');
@@ -79,9 +90,24 @@ function readModel(buffer) {
         throw new Error('limit');
     }
     const anisotropy = Math.min(8, renderer.getMaxAnisotropy() || 1);
-    for (const { id, width, height, clip } of meta.textures) {
+    const blended = new Set(meta.parts.filter(p => p.opacity < 1).map(p => p.material));
+    const previous = new Map([...textures.values()].map(t => [t.userData.key, t]));
+    const next = new Map();
+    for (const { id, width, height, clip, key, reuse } of meta.textures) {
+        if (reuse) {
+            if (!previous.has(key)) throw new Error('mesh');
+            next.set(id, previous.get(key));
+            previous.delete(key);
+            continue;
+        }
         const data = take(Uint8Array, width * height * 4);
-        for (let i = 0; clip && i < data.length; i += 4) {
+        const normalize = clip === 1 || clip === 2 || (!clip && blended.has(id));
+        for (let i = 0; normalize && i < data.length; i += 4) {
+            if (!clip) {
+                // A WWMI diffuse alpha is often a shader parameter, not coverage.
+                data[i + 3] = 255;
+                continue;
+            }
             const a = data[i + 3];
             const dark = data[i] < 14 && data[i + 1] < 14 && data[i + 2] < 14;
             const cut = clip && a === 0 && dark ||
@@ -90,6 +116,7 @@ function readModel(buffer) {
         }
         const texture = new THREE.DataTexture(data, width, height);
         texture.anisotropy = anisotropy;
+        texture.userData.key = key;
         texture.userData.cutout = clip !== 0;
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
@@ -97,24 +124,27 @@ function readModel(buffer) {
         texture.minFilter = THREE.LinearMipmapLinearFilter;
         texture.generateMipmaps = true;
         texture.needsUpdate = true;
-        textures.set(id, texture);
+        next.set(id, texture);
     }
-    if (meta.textures.some(t => t.fallback)) report('approximate');
     if (offset !== buffer.byteLength) throw new Error('mesh');
+    clearParts();
+    for (const texture of previous.values()) texture.dispose();
+    textures.clear();
+    for (const [id, texture] of next) textures.set(id, texture);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
     if (uv) geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeVertexNormals();
     for (const part of meta.parts) {
-        const key = part.lens ? 'lens' : part.material;
+        const key = part.material + ':' + part.opacity;
         if (!materials.has(key)) {
             materials.set(key, new THREE.MeshStandardMaterial({
                 color: part.material ? 0xffffff : 0xb5b7bc, side: THREE.DoubleSide,
                 map: textures.get(part.material) ?? null,
                 alphaTest: textures.get(part.material)?.userData.cutout ? 0.5 : 0,
-                roughness: 1, transparent: part.lens, opacity: part.lens ? 0.15 : 1,
-                depthWrite: !part.lens
+                roughness: 1, transparent: part.opacity < 1, opacity: part.opacity,
+                depthWrite: part.opacity === 1
             }));
         }
         const section = new THREE.BufferGeometry();
@@ -127,6 +157,9 @@ function readModel(buffer) {
         scene.add(mesh);
         parts.push(mesh);
     }
+}
+
+function lightScene() {
     const light = new THREE.DirectionalLight(0xffffff, 1.65);
     light.position.set(1, 3, 4);
     scene.add(new THREE.HemisphereLight(0xffffff, 0xe9e9ef, 2.45), light);
@@ -166,12 +199,9 @@ window.disposeViewer = () => {
     cancelAnimationFrame(frame);
     window.removeEventListener('resize', resize);
     controls?.dispose();
-    for (const part of parts) part.geometry.dispose();
-    for (const material of materials.values()) material.dispose();
+    clearParts();
     for (const texture of textures.values()) texture.dispose();
     scene.clear();
-    parts.length = 0;
-    materials.clear();
     textures.clear();
     renderer?.dispose();
     device?.destroy();
@@ -181,6 +211,26 @@ window.disposeViewer = () => {
     report('disposed');
 };
 window.addEventListener('pagehide', window.disposeViewer);
+
+async function loadModel(path) {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error('mesh');
+    const buffer = await response.arrayBuffer();
+    if (closed) return;
+    readModel(buffer);
+}
+
+window.updateModel = async generation => {
+    try {
+        await loadModel('./model-' + generation + '.bin');
+        if (closed) return;
+        await renderer.renderAsync(scene, camera);
+        if (!closed) report('updated ' + generation);
+    } catch (error) {
+        console.error(error.stack);
+        if (!closed) report('mesh');
+    }
+};
 
 async function start() {
     let backend;
@@ -195,11 +245,9 @@ async function start() {
         return report('gpu');
     }
     try {
-        const response = await fetch('./model.bin');
-        if (!response.ok) throw new Error('mesh');
-        const buffer = await response.arrayBuffer();
+        await loadModel('./model.bin');
         if (closed) return;
-        readModel(buffer);
+        lightScene();
         controls = new OrbitControls(camera, renderer.domElement);
         controls.minDistance = radius * 0.04;
         controls.maxDistance = radius * 20;
@@ -208,6 +256,8 @@ async function start() {
         resize();
         window.resetView();
         await renderer.renderAsync(scene, camera);
+        // Give Chromium a paint and a compositor turn before revealing the canvas.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         if (closed) return;
         ready = true;
         report('ready ' + backend);

@@ -57,12 +57,26 @@ def bind_texture(bindings,slot,resource):
  bindings.pop(slot,None)
  if resource!='null':bindings[slot]=resource
 
-def batches(s,vals,slots=None,active_refs=None):
+def transparent_draws(s):
+ # Read only literal blend factors and index ranges, never shader code.
+ result={}
+ for match in re.finditer(r'(?m)^[ \t]*\[(customshader[\w\\]+)\][^\n]*\n([\s\S]*?)(?=^[ \t]*\[|\Z)',s):
+  name,body=match.groups()
+  if not re.search(r'(?m)^\s*blend\s*=\s*add\s+blend_factor\s+inv_blend_factor\s*$',body):continue
+  factors=re.findall(r'(?m)^\s*blend_factor\[([012])\]\s*=\s*(\d*\.?\d+)\s*$',body)
+  if {x[0] for x in factors}!={'0','1','2'} or len(factors)!=3 or len({float(x[1]) for x in factors})!=1:continue
+  value=float(factors[0][1])
+  draw=re.search(r'(?m)^\s*drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0\s*$',body)
+  if draw and 0<value<1:result[name]=(draw[2]+' '+draw[1],value)
+ return result
+
+def batches(s,vals,slots=None,active_refs=None,opacity=None):
  # A shader-specific pass can use its own index buffer. Prefer the
  # explicit base-buffer fallback, without running any mod commands.
  s=re.sub(r'(?im)^[ \t]*if [^\n;]*->format[^\n]*\s+run\s*=\s*commandlist[\w\\]+\s+else\s+(?=drawindexed\s*=)', 'if $hub_skip_shader_pass\nelse\n',s)
  vals=derived_values(s,dict(vals,hub_skip_shader_pass=0))
  filters=srgb_filters(s) if slots is not None and 'ps-t[' in s else set()
+ transparent=transparent_draws(s) if opacity is not None else {}
  stack=[];out=[];comp=None;bindings={}
  for raw in s.splitlines():
   line=raw.partition(';')[0].strip()
@@ -70,6 +84,7 @@ def batches(s,vals,slots=None,active_refs=None):
   if line.startswith('elif '):line='else if '+line[5:]
   if line.startswith('['):
    stack=[];bindings={}
+   if opacity is not None and line.startswith('[customshader'):stack=[[False,False]]
    match=re.match(r'\[textureoverridecomponent(\d+)',line)
    comp=match[1] if match else None
   elif line.startswith('if '):stack.append([enabled(line[3:],vals),False])
@@ -89,6 +104,8 @@ def batches(s,vals,slots=None,active_refs=None):
     role=FILTER_ROLE.match(name)
     if role and role[1]=='d':
      bind_texture(bindings,'diffuse',resource)
+    elif opacity is not None and role and role[1]=='l':
+     bind_texture(bindings,'lightmap',resource)
     elif name in filters:
      bind_texture(bindings,name,resource)
     continue
@@ -98,6 +115,12 @@ def batches(s,vals,slots=None,active_refs=None):
     # Alternate forward passes bind the base colour to t0, leaving the
     # previous accessory's t3 in the simulated state.
     if bind[1]=='0' and re.search(r'_d\d*$',bind[2]):bind_texture(bindings,'3',bind[2])
+  elif opacity is not None and line.startswith('run') and all(x[0] for x in stack):
+   run=re.fullmatch(r'run\s*=\s*(customshader[\w\\]+)',line)
+   if run and run[1] in transparent:
+    draw,alpha=transparent[run[1]]
+    out.append(draw);opacity[draw]=alpha
+    if slots is not None:slots[draw]=(comp,bindings.copy())
   elif line.startswith('drawindexed') and all(x[0] for x in stack):
    m=re.fullmatch(r'drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0',line)
    if m and int(m[1]):
@@ -442,10 +465,10 @@ def ordered_meshes(options):
   return size*(1.12 if '[textureoverridecomponent6]' in s or '[textureoverridecomponent7]' in s else 1)
  return sorted(options,key=rank,reverse=True)[:12]
 
-def draw_batches(s,vals,slots):
- body=batches(s,vals,slots)
+def draw_batches(s,vals,slots,opacity=None):
+ body=batches(s,vals,slots,opacity=opacity)
  if not body and vals.get('swapvar')==0 and 'master\\swapvar' in s:
-  body=batches(s,dict(vals,swapvar=1),slots)
+  body=batches(s,dict(vals,swapvar=1),slots,opacity=opacity)
  return body
 
 def render_options(p,color,options,vals,extras,root,dest,preview=None):

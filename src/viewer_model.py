@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import sys
@@ -105,7 +106,76 @@ def texture_sizes(materials, draws, quality, geometry_bytes):
     return sizes
 
 
-def prepare(path, quality=4096):
+def switches(path, source, values, state):
+    """Only numeric cycles that affect a draw or a texture in this mesh."""
+    from menu_maker import cycles
+
+    conditions = re.findall(r'(?m)^[ \t]*(?:else\s+)?if\s+([^;\r\n]+)', source)
+    used = set(re.findall(r'\$(\w+)', ' '.join(conditions)))
+    runtime = {'active', 'activecharacter', 'object_detected', 'mod_enabled', 'modactive'}
+    context = dict(values, **dict.fromkeys(runtime, 1))
+    # The static preview ignores live WWMI guards. Only a declared slot ID
+    # can be checked here, using a local alias that is never written to disk.
+    if 'managed_slot_id' in context:
+        context['preview_slot'] = context['managed_slot_id']
+    controls = []
+    unsupported = []
+    rows = cycles(path, preview=True, unsupported=unsupported)
+    skipped = bool(unsupported)
+    if len(rows) > 128:
+        skipped = True
+    for name, hot, keys, states, _, condition in rows[:128]:
+        names = [key[1:] for key in keys]
+        targets = {re.sub(r'_f[12]$', '', key) for key in names}
+        if not targets.intersection(used) or not set(names) <= values.keys():
+            skipped = True
+            continue
+        variables = set(re.findall(r'\$(\w+)', condition))
+        if (not variables <= context.keys() or
+                re.sub(r'\$\w+|[ ()<>=!&|.\d-]', '', condition)):
+            skipped = True
+            continue
+        if condition and not cover.enabled(condition.replace('$managed_slot_id', '$preview_slot'), context):
+            skipped = True
+            continue
+        key = ','.join(names)
+        current = next((i for i, row in enumerate(states)
+                        if all(values.get(k) == float(v) for k, v in zip(names, row))), -1)
+        if key in state:
+            current = state[key]
+            if type(current) is not int or not 0 <= current < len(states):
+                raise ValueError('Switch state')
+            values.update(zip(names, map(float, states[current])))
+        controls.append(dict(key=key, name=name, hot=hot, current=current, count=len(states)))
+    return controls, skipped
+
+
+def coverage_mask(path, size):
+    """A bound, matching light map can carry a stencil in red. Reject
+    ordinary light maps with varying material channels or smooth gradients."""
+    from PIL import Image
+    try:
+        with Image.open(path) as image:
+            if image.width * image.height > 4096**2:
+                return
+            if image.width * size[1] != image.height * size[0]:
+                return
+            channels = image.getextrema()
+            if len(channels) < 3 or any(hi - lo > 8 for lo, hi in channels[1:]):
+                return
+            red = image.getchannel(0)
+            histogram = red.histogram()
+            pixels = image.width * image.height
+            if min(histogram[0], histogram[255]) < pixels * .05:
+                return
+            if histogram[0] + histogram[255] < pixels * .8:
+                return
+            return red.resize(size, Image.Resampling.BOX).tobytes()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return
+
+
+def prepare(path, quality=4096, state=None, known=(), revision=''):
     options, values, _ = cover.wuwa_inputs(path)
     extras = cover.local_materials(path, options)
     with contextlib.ExitStack() as stack:
@@ -114,7 +184,10 @@ def prepare(path, quality=4096):
                 mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
         for _, mesh, source in cover.ordered_meshes(options):
             slots = {}
-            body = cover.draw_batches(source, values, slots)
+            selected = values.copy()
+            controls, skipped = switches(path, source, selected, state or {})
+            opacity = {}
+            body = cover.draw_batches(source, selected, slots, opacity)
             if not body:
                 continue
             with tempfile.TemporaryDirectory() as tmp:
@@ -122,23 +195,33 @@ def prepare(path, quality=4096):
                 color = bool(mesh / 'TexCoord.buf')
                 materials = {}
                 commands = cover.color_inputs(path, mesh, source, body, folder, slots,
-                                              values, partial=True, materials=materials,
+                                              selected, partial=True, materials=materials,
                                               extras=extras.get(cover.component_id(source), ())) if color else None
                 if not commands:
                     color = False
                     commands = body
                 parts = {tuple(map(int, key.split())): component
                          for key, (component, _) in slots.items()}
-                buffers, commands = cover.attach_mesh(path, mesh, options, values, commands,
+                buffers, commands = cover.attach_mesh(path, mesh, options, selected, commands,
                                                       folder, color, parts, materials, extras)
                 try:
-                    return pack(buffers, commands, parts, materials, color, quality)
+                    masks = {}
+                    for command, (_, bindings) in slots.items():
+                        diffuse = mesh.refs.get(bindings.get('diffuse'))
+                        light = mesh.refs.get(bindings.get('lightmap'))
+                        if (diffuse and light and diffuse.parent == light.parent and
+                                diffuse.stem.lower().endswith('_d') and
+                                light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
+                            masks[diffuse] = light
+                    return pack(buffers, commands, parts, materials, color, quality,
+                                opacity, masks, controls, skipped, known, revision)
                 except (ValueError, struct.error):
                     continue
     raise ValueError('No usable WWMI mesh')
 
 
-def pack(buffers, commands, parts, materials, color, quality):
+def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
+         controls, skipped, known, revision):
     positions = (buffers / 'Position.buf').read_bytes()
     vertices = len(positions) // 12
     indices = array.array('I', (buffers / 'Index.buf').read_bytes())
@@ -158,37 +241,53 @@ def pack(buffers, commands, parts, materials, color, quality):
         material = int(fields[2]) if color else 0
         if start < 0 or start % 3 or count % 3 or count <= 0 or start + count > len(indices):
             raise ValueError('Draw range')
-        ranges[start, count] = (material, 'lens' in fields)
+        alpha = opacity.get(f'{start} {count}', 0.15 if 'lens' in fields else 1)
+        ranges[start, count] = material, alpha
     if not ranges or len(ranges) > 4096:
         raise ValueError('Draw count')
     draws = []
     selected = array.array('I')
-    for (start, count), (material, lens) in ranges.items():
+    for (start, count), (material, alpha) in ranges.items():
         draw = indices[start:start + count]
         if max(draw) >= vertices or len(selected) + count > 12000000:
             raise ValueError('Index range')
         draws.append(dict(component=parts.get((start, count)), first=len(selected),
-                          count=count, material=material, lens=lens))
+                          count=count, material=material, opacity=alpha))
         selected.extend(draw)
     textures = []
     blocks = [positions, uv.tobytes(), selected.tobytes()]
     size = sum(map(len, blocks))
+    blended = {part['material'] for part in draws if part['opacity'] < 1}
     for index, (width, height) in texture_sizes(materials, draws, quality, size).items():
         path, record, role = materials[index]
+        mask = masks.get(path)
+        identity = (revision, path or role, mask, width, height, index in blended)
+        key = hashlib.sha256(repr(identity).encode()).hexdigest()
+        info = dict(id=index, width=width, height=height, key=key, fallback=role if not path else None)
+        textures.append(info)
+        if key in known:
+            info['reuse'] = True
+            continue
         data = read_pixels(path, record, (width, height)) if path else cover.neutral_material(role)
         if not data or len(data) != width * height * 4:
             raise ValueError('Texture size')
-        textures.append(dict(id=index, width=width, height=height, clip=cover.material_mode(data, bool(path)),
-                             fallback=role if not path else None))
+        coverage = coverage_mask(mask, (width, height)) if mask else None
+        if coverage:
+            data = bytearray(data)
+            data[3::4] = coverage
+            info['clip'] = 3
+        else:
+            info['clip'] = cover.material_mode(data, bool(path))
         blocks.append(data)
     header = json.dumps(dict(vertices=vertices, uv=color, indices=len(selected),
-                             parts=draws, textures=textures), separators=(',', ':')).encode()
+                             parts=draws, textures=textures, controls=controls,
+                             skipped=skipped), separators=(',', ':')).encode()
     if len(header) + 8 + sum(map(len, blocks)) > MAX_BYTES:
         raise ValueError('Model size')
     return b''.join([struct.pack('<I', len(header)), header, bytes(-len(header) % 4), *blocks])
 
 
-def load(path, cached='', quality=4096):
+def load(path, cached='', quality=4096, state=None, known=()):
     if quality not in (1024, 2048, 4096):
         raise ValueError('Texture quality')
     library.safe(path, library.WU)
@@ -198,15 +297,18 @@ def load(path, cached='', quality=4096):
     def fingerprint():
         return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}'.encode()).hexdigest()
 
-    stamp = fingerprint()
-    payload = b'' if stamp == cached else prepare(path, quality)
-    if payload and fingerprint() != stamp:
+    revision = fingerprint()
+    stamp = hashlib.sha256((revision + json.dumps(state or {}, sort_keys=True)).encode()).hexdigest()
+    payload = b'' if stamp == cached else prepare(path, quality, state, set(known), revision)
+    if payload and fingerprint() != revision:
         raise ValueError('Model changed')
     return stamp, payload
 
 
 def run():
-    stamp, data = load(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    request = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
+    stamp, data = load(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]),
+                       request.get('state'), request.get('known', ()))
     # PyInstaller's windowed executable has no sys.stdout, but QProcess supplies
     # a pipe as the Windows standard output handle.
     if sys.stdout is None:

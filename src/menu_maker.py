@@ -2,16 +2,19 @@ from language import tr_msg
 from widgets import *
 import struct
 # Share the author's namespace so paths containing spaces stay out of expressions.
-def cycles(p):
+def cycles(p,preview=False,unsupported=None):
  out=[];seen=set()
  for f in inis(p):
   if f.parent.name=='LethargiaPanel':continue
   s=read(f)
   ns=re.search(r'(?im)^[ \t]*namespace[ \t]*=[ \t]*([^;\r\n]+)',s)
-  ns=ns[1].strip() if ns else 'Mods\\'+str(p.parent.relative_to(WU)/clean(p)/f.relative_to(p))
+  if ns:ns=ns[1].strip()
+  elif preview:ns=str(f.relative_to(p))
+  else:ns='Mods\\'+str(p.parent.relative_to(WU)/clean(p)/f.relative_to(p))
   if not ns or any(ord(c)<32 for c in ns):continue
   declared=set(re.findall(r'(?im)^\s*(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+)',s.lower()))
   for m in re.finditer(r'(?ims)^[ \t]*\[key([^\]\r\n]*)\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)',s):
+   if unsupported is not None:unsupported.append(True)
    pairs=[('key = VK_OEM_1' if re.fullmatch(r'(?i)\s*key\s*=\s*;\s*',l) else l.partition(';')[0]).strip().lower() for l in m[2].splitlines()]
    fields=[tuple(map(str.strip,l.split('=',1))) for l in pairs if l and '=' in l]
    data=dict(fields);targets=[(k,v) for k,v in fields if k.startswith('$')]
@@ -28,17 +31,19 @@ def cycles(p):
    states=list(zip(*(col*size if len(col)==1 else col for col in cols)))
    if not 2<=len(states)<=128 or len(set(states))!=len(states):continue
    cond=data.get('condition','')
-   if not re.search(r'\$(active\d*|object_detected|activecharacter|modactive)\b',cond):
-    if 'object_detected' not in declared or not re.search(r'(?im)^\s*\$object_detected\s*=\s*1\b',s):continue
-    cond='$object_detected'+(' && ('+cond+')' if cond else '')
-   local=re.sub(r'\$\\\w+(?:\\\w+)+','1',cond)
-   if re.sub(r'\$\w+|[ ()<>=!&|.\d-]','',local) or not set(re.findall(r'\$(\w+)',local))<=declared:continue
+   if not preview:
+    if not re.search(r'\$(active\d*|object_detected|activecharacter|modactive)\b',cond):
+     if 'object_detected' not in declared or not re.search(r'(?im)^\s*\$object_detected\s*=\s*1\b',s):continue
+     cond='$object_detected'+(' && ('+cond+')' if cond else '')
+    local=re.sub(r'\$\\\w+(?:\\\w+)+','1',cond)
+    if re.sub(r'\$\w+|[ ()<>=!&|.\d-]','',local) or not set(re.findall(r'\$(\w+)',local))<=declared:continue
+   if unsupported is not None:unsupported.pop()
    ident=(ns.lower(),keys,tuple(states),cond)
    if ident in seen:continue
    seen.add(ident)
    name=m[1].strip() or keys[0][1:]
    name=LABEL.get(name.lower(),re.sub('([a-z])([A-Z])',r'\1 \2',name).replace('_',' '))
-   hot=' + '.join(x for x in data['key'].upper().replace('VK_','').split() if not x.startswith('NO_'))
+   hot=pretty_key(data['key']) if preview else ' + '.join(x for x in data['key'].upper().replace('VK_','').split() if not x.startswith('NO_'))
    out.append((name,hot,keys,states,ns,cond))
  return out
 
