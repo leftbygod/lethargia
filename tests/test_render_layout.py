@@ -262,6 +262,69 @@ endif
         self.assertEqual(rules.variables(source, {'style': 0}, used)['draw_piece'], 0)
         self.assertEqual(rules.variables(source, {'style': 1}, used)['draw_piece'], 1)
 
+    def test_viewer_switch_hit_area(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtTest import QTest
+        from viewer import Switch
+        app = QApplication.instance() or QApplication([])
+        field = Switch()
+        field.show()
+        for x, expected in ((8, True), (29, False), (8, True), (29, False)):
+            QTest.mouseClick(field, Qt.LeftButton, Qt.NoModifier, QPoint(x, 12))
+            self.assertEqual(field.isChecked(), expected)
+        QTest.keyClick(field, Qt.Key_Space)
+        self.assertTrue(field.isChecked())
+        field.close()
+
+    def test_viewer_shared_iris_uv_and_paired_atlas(self):
+        from PIL import Image, ImageDraw
+        from viewer_model import pack
+        import math
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            positions, texcoords, indices = [], [], []
+            for side in (-1, 1):
+                start = len(positions)
+                for i in range(12):
+                    angle = i * math.pi / 6
+                    x, y = math.cos(angle), math.sin(angle)
+                    positions.append(struct.pack('<fff', side*3+x, 0, 130+y))
+                    texcoords.append(struct.pack('<8e', .5+.44*x, .5+.44*y, 0, 0,
+                                                 .5+.25*side+.2*x, .5+.2*y, 0, 0))
+                for i in range(1, 11):
+                    indices.extend((start, start+i, start+i+1))
+            indices.extend((0, 1, 2))
+            (root/'Position.buf').write_bytes(b''.join(positions))
+            (root/'TexCoord.buf').write_bytes(b''.join(texcoords))
+            (root/'Index.buf').write_bytes(struct.pack('<63I', *indices))
+            image = Image.new('RGB', (64, 64))
+            draw = ImageDraw.Draw(image)
+            draw.ellipse((4, 10, 59, 54), fill='white')
+            def render():
+                with patch.object(modelcover, 'decode_map', return_value=image.tobytes()), \
+                     patch('viewer_model.read_pixels', return_value=bytes(64*64*4)):
+                    data = pack(root, '0 60 1\n60 3 0', {}, {1: (root/'eye.dds', (64,64,7), 'eye')},
+                                True, 1024, {}, {}, [], False, {}, 'rev')
+                length = struct.unpack_from('<I', data)[0]
+                header = json.loads(data[4:4+length])
+                offset = 4 + (length+3)//4*4
+                offset += header['vertices']*12
+                uv = struct.unpack_from('<2f', data, offset)
+                selected = struct.unpack_from('<63I', data, offset+header['vertices']*8)
+                return header, uv, selected
+            shared, original, indices_before = render()
+            self.assertEqual(shared['vertices'], 24)
+            self.assertEqual(indices_before, tuple(indices))
+            image.paste('black', (0, 0, 64, 64))
+            draw.ellipse((3, 16, 29, 48), fill='white')
+            draw.ellipse((35, 16, 61, 48), fill='white')
+            paired, uv, changed = render()
+            self.assertEqual(original, uv)
+            self.assertEqual(changed[-3:], (0, 1, 2))
+            self.assertGreaterEqual(changed[0], 24)
+            self.assertNotEqual(paired['geometry'], shared['geometry'])
+
     def test_viewer_mip_and_budget(self):
         import viewer_model as viewer
         self.assertEqual(viewer.image_size(2048, 512, 1024), (1024, 256))

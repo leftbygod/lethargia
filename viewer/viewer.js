@@ -350,9 +350,14 @@ function resize() {
     const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(2300000 / (width * height)));
+    // Cap the multisampled target on large/high-DPI windows. The texture
+    // budget and the user-selected DDS quality remain independent.
+    const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(1650000 / (width * height)));
     if (renderer.getPixelRatio() !== scale) renderer.setPixelRatio(scale);
-    renderer.setSize(width, height);
+    if (renderer.domElement.width !== Math.floor(width * scale) ||
+        renderer.domElement.height !== Math.floor(height * scale)) {
+        renderer.setSize(width, height);
+    }
     draw();
 }
 

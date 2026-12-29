@@ -72,6 +72,9 @@ class Switch(QCheckBox):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(38, 24)
 
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -81,6 +84,10 @@ class Switch(QCheckBox):
         painter.drawRoundedRect(1, 2, 36, 20, 10, 10)
         painter.setBrush(QColor('#1e2635' if on else '#d3d5dc'))
         painter.drawEllipse(19 if on else 5, 6, 12, 12)
+        if self.hasFocus():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QColor('#d2def7'))
+            painter.drawRoundedRect(0, 1, 37, 22, 11, 11)
 
 
 class VariantCombo(CenterCombo):

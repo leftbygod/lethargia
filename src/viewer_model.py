@@ -214,11 +214,30 @@ def coverage_mask(path, size, regions, uv, indices, known):
         return None, {}
 
 
-def eye_coordinates(uv, raw, positions, indices, start, count):
+def paired_iris_atlas(rgb):
+    """Require two distinct coloured centres with a dark gap resembling
+    the outside border. A single shared iris uses the original UVs."""
+    if not rgb or len(rgb) != 64 * 64 * 3:
+        return False
+
+    def brightness(left, right):
+        total = 0
+        for y in range(24, 41):
+            row = y * 64 * 3
+            total += sum(rgb[row + left*3:row + right*3])
+        return total / (17 * (right-left) * 3)
+
+    middle = brightness(30, 34)
+    outer = max(brightness(0, 2), brightness(62, 64))
+    centres = min(brightness(10, 22), brightness(42, 54))
+    return centres >= 55 and max(middle, outer) < centres * .32
+
+
+def eye_coordinates(uv, raw, positions, indices, start, count, atlas):
     """Some paired eyes use a full shared UV0 for motion and a split UV2
     for the iris atlas. Use only a distinct, authored split on both sides."""
-    if count > 12000:
-        return
+    if count > 12000 or not paired_iris_atlas(atlas):
+        return {}
     # Separate iris discs from lashes, sclera and other islands sharing
     # the draw. WWMI often duplicates coincident vertices at UV seams.
     groups = {}
@@ -251,12 +270,14 @@ def eye_coordinates(uv, raw, positions, indices, start, count):
         if max(primary) - min(primary) < .65 or not .18 <= hi-lo <= .52:
             continue
         islands.append((group, min(xs)>0, lo, hi))
+    replacements = {}
     for group, side, lo, hi in islands:
         if not any(other != side and min(hi, right)-max(lo, left) <= .025
                    for _, other, left, right in islands):
             continue
         for i in group:
-            uv[i*2], uv[i*2+1] = struct.unpack_from('<ee', raw, 16*i+8)
+            replacements[i] = struct.unpack_from('<ee', raw, 16*i+8)
+    return replacements
 
 
 def binding_id(slots, command, alpha):
@@ -285,40 +306,162 @@ def manifest(source, values, controls, slots, opacity, active):
                 active=sorted(active))
 
 
-def resident_selection(metadata, state):
-    """Evaluate the same declarative draw rules without reading a model or DDS."""
-    plan = metadata.get('plan')
-    if not plan:
-        return
+def evaluate_plan(plan, controls, state, resident, offset=0):
     values = plan['values'].copy()
-    for control in metadata['controls']:
+    for control in controls:
         key = control['key']
         if key in state:
-            values.update(zip(key.split(','), map(float, control['states'][state[key]])))
+            names = control.get('local', key).split(',')
+            values.update(zip(names, map(float, control['states'][state[key]])))
     source = plan['source']
     values = rules.variables(source, values, set(plan['used']))
     slots, opacity = {}, {}
     cover.draw_batches(source, values, slots, opacity)
-    if not slots:
-        return
     refs = set()
     if 'this' in source:
         cover.batches(source, values, active_refs=refs)
     if sorted(refs) != plan['refs']:
         return
-    active = [p['start'] for p in metadata['parts']
-              if f"{p['start']} {p['count']}" not in plan['slots']]
-    resident = {f"{p['start']} {p['count']}": p for p in metadata['parts']}
+    active = []
     for command in slots:
-        if command not in resident or not resident[command]['resident']:
+        start, count = map(int, command.split())
+        part = resident.get((start + offset, count))
+        if not part or not part['resident']:
             return
         if plan['slots'].get(command) != binding_id(slots, command, opacity):
             return
-        active.append(resident[command]['start'])
+        active.append(part['start'])
     return active
 
 
-def prepare(path, quality=4096, state=None, known=None, revision='', live=False, geometry=''):
+def resident_selection(metadata, state):
+    """Evaluate the same declarative draw rules without reading a model or DDS."""
+    plan = metadata.get('plan')
+    if not plan:
+        return
+    resident = {(p['start'], p['count']): p for p in metadata['parts']}
+    controls = metadata['controls']
+    active = evaluate_plan(plan, [c for c in controls if 'local' not in c], state, resident)
+    if not active:
+        return
+    for child in plan.get('children', ()):
+        scoped = [c for c in controls if c.get('scope') == child['scope']]
+        extra = evaluate_plan(child, scoped, state, resident, child['offset'])
+        if extra is None:
+            return
+        active.extend(extra)
+    active.extend(p['start'] for p in metadata['parts']
+                  if f"{p['start']} {p['count']}" not in plan['slots'])
+    return active
+
+
+def linked_parts(path, options, primary, source, values):
+    """Only accept smaller, independently scoped attachments that explicitly
+    reference a declaration in the body and share its managed slot."""
+    scope = rules.namespace(source)
+    if not scope or not (primary / 'TexCoord.buf'):
+        return
+    slot = values.get('managed_slot_id')
+    if slot is None:
+        return
+    declarations = set(re.findall(r'(?m)^[ \t]*\[commandlist(\w+)\]', source))
+    size = (primary / 'Position.buf').stat().st_size
+    for length, mesh, text in options:
+        if mesh is primary or length > size * .25 or not (mesh / 'TexCoord.buf'):
+            continue
+        if cover.component_id(text) == cover.component_id(source):
+            continue
+        if not re.search(r'(?m)^[ \t]*global\s+\$managed_slot_id\s*=', text):
+            continue
+        local = rules.local_values(text, values)
+        if local.get('managed_slot_id') != slot:
+            continue
+        links = re.findall(r'(?m)^[ \t]*run\s*=\s*commandlist\\' + re.escape(scope) + r'\\(\w+)', text)
+        if not declarations.intersection(links):
+            continue
+        if len(re.findall(r'(?m)^[ \t]*\[textureoverridecomponent\d+\]', text)) > 2:
+            continue
+        # Reject a second body, face, or a distant object in a different pose.
+        with (mesh / 'Position.buf').open('rb') as stream:
+            points = array.array('f', stream.read())
+        heights = points[2::3]
+        if not heights or min(heights) < 10 or max(heights) - min(heights) > 85:
+            continue
+        yield mesh, text, local
+
+
+def attach_linked(path, mesh, source, options, values, state, paired, folder, commands,
+                  parts, materials, opacity, controls, plan):
+    """Join verified draw ranges with separate index and material namespaces."""
+    for child, text, local in linked_parts(path, options, mesh, source, values):
+        scope = rules.namespace(text) or child.relative_to(path).as_posix()
+        prefix = scope + ':'
+        changes = {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
+        child_controls, _ = switches(path, text, local, changes)
+        local = rules.variables(text, local, rules.dependencies(text)[1])
+        slots, fades = {}, {}
+        cover.draw_batches(text, local, slots, fades)
+        active = set(slots)
+        catalog, catalog_fades = {}, {}
+        cover.batches(text, local, catalog, opacity=catalog_fades, all_ranges=True)
+        for command, item in catalog.items():
+            if item[0] is not None and command not in slots:
+                slots[command] = item
+                if command in catalog_fades:
+                    fades[command] = catalog_fades[command]
+        if not slots:
+            continue
+        extra = {}
+        rendered = cover.color_inputs(path, child, text, '\n'.join(slots), folder, slots, local,
+                                      first=max(materials, default=0), partial=True, materials=extra)
+        if not rendered or not extra:
+            continue
+        child_plan = manifest(text, local, child_controls, slots, fades, active)
+        if not child_plan:
+            continue
+        base = (paired / 'Index.buf').stat().st_size // 4
+        vertices = (paired / 'Position.buf').stat().st_size // 12
+        indices = array.array('I', (child / 'Index.buf').read_bytes())
+        if not indices or max(indices) >= (child / 'Position.buf').stat().st_size // 12:
+            continue
+        if base + len(indices) > 12000000 or vertices*12 + (child / 'Position.buf').stat().st_size > 24000000:
+            continue
+        # All buffer paths below belong to the worker's temporary folder.
+        if paired != folder:
+            for name in ('Position.buf', 'TexCoord.buf', 'Index.buf'):
+                (folder / name).write_bytes((paired / name).read_bytes())
+            paired = folder
+        for name in ('Position.buf', 'TexCoord.buf'):
+            with (folder / name).open('ab') as stream:
+                stream.write((child / name).read_bytes())
+        with (folder / 'Index.buf').open('ab') as stream:
+            array.array('I', (index + vertices for index in indices)).tofile(stream)
+        for line in rendered.splitlines():
+            start, count, material = map(int, line.split()[:3])
+            key = f'{start} {count}'
+            if key not in slots:
+                continue
+            command = f'{start+base} {count}'
+            commands += '\n' + command + ' ' + str(material)
+            parts[start+base, count] = scope + ':' + str(slots[key][0])
+            plan['slots'][command] = child_plan['slots'][key]
+            if key in active:
+                plan['active'].append(command)
+            if key in fades:
+                opacity[command] = fades[key]
+        for control in child_controls:
+            control['local'] = control['key']
+            control['key'] = prefix + control['key']
+            control['scope'] = scope
+        child_plan.update(scope=scope, offset=base)
+        plan.setdefault('children', []).append(child_plan)
+        controls.extend(child_controls)
+        materials.update(extra)
+        plan['files'].extend(str(f) for f in child.buffers.values() if f and f.is_relative_to(path))
+    return paired, commands
+
+
+def prepare(path, quality=4096, state=None, known=None, revision='', live=False, geometry='', stream=False):
     options, values, _ = cover.wuwa_inputs(path)
     extras = cover.local_materials(path, options)
     with contextlib.ExitStack() as stack:
@@ -370,6 +513,10 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                 buffers, commands = cover.attach_mesh(path, mesh, options, selected, commands,
                                                       folder, color, parts, materials, extras)
                 try:
+                    if plan and color and buffers is mesh and len(options) > 1:
+                        buffers, commands = attach_linked(
+                            path, mesh, source, options, selected, state or {}, buffers, folder,
+                            commands, parts, materials, opacity, controls, plan)
                     masks = {}
                     for line in commands.splitlines() if color else ():
                         start, count, material = map(int, line.split()[:3])
@@ -387,14 +534,14 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                                 break
                     return pack(buffers, commands, parts, materials, color, quality,
                                 opacity, masks, controls, skipped, known or {}, revision,
-                                plan, geometry, mesh.parent)
+                                plan, geometry, mesh.parent, stream)
                 except (ValueError, struct.error):
                     continue
     raise ValueError('No usable WWMI mesh')
 
 
 def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
-         controls, skipped, known, revision, plan=None, geometry='', origin=None):
+         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False):
     positions = (buffers / 'Position.buf').read_bytes()
     vertices = len(positions) // 12
     indices = array.array('I', (buffers / 'Index.buf').read_bytes())
@@ -421,6 +568,7 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
     if plan:
         ranges = dict(sorted(ranges.items()))
     draws = []
+    iris_atlases = {}
     selected = array.array('I')
     active = set(plan['active']) if plan else None
     for (start, count), (material, alpha) in ranges.items():
@@ -428,7 +576,21 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
         if max(draw) >= vertices or len(selected) + count > 12000000:
             raise ValueError('Index range')
         if color and material and materials[material][2] == 'eye' and materials[material][0]:
-            eye_coordinates(uv, raw, positions, indices, start, count)
+            eye, record, _ = materials[material]
+            if eye not in iris_atlases:
+                iris_atlases[eye] = cover.decode_map(eye, record, 64)
+            alternate = eye_coordinates(uv, raw, positions, indices, start, count, iris_atlases[eye])
+            if alternate:
+                # Duplicate only the iris vertices in this draw, so neither
+                # shared vertices nor another material can inherit its UVs.
+                positions = bytearray(positions)
+                remap = {}
+                for index, coords in sorted(alternate.items()):
+                    remap[index] = vertices
+                    vertices += 1
+                    positions.extend(positions[index*12:index*12+12])
+                    uv.extend(coords)
+                draw = array.array('I', (remap.get(i, i) for i in draw))
         command = f'{start} {count}'
         visible = active is None or command in active or command not in plan['slots']
         draws.append(dict(component=parts.get((start, count)), start=start, first=len(selected),
@@ -436,9 +598,12 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
                           count=count, material=material, opacity=alpha))
         selected.extend(draw)
     textures = []
-    geometry_key = hashlib.sha256(repr((revision, origin, list(ranges), vertices, color)).encode()).hexdigest()
+    identity = hashlib.sha256(repr((revision, origin, list(ranges), vertices, color)).encode())
+    identity.update(uv)
+    identity.update(selected)
+    geometry_key = identity.hexdigest()
     size = len(positions) + len(uv)*4 + len(selected)*4
-    blocks = [] if geometry == geometry_key else [positions, uv.tobytes(), selected.tobytes()]
+    blocks = [] if geometry == geometry_key else [positions, memoryview(uv).cast('B'), memoryview(selected).cast('B')]
     visible = [part for part in draws if part['visible']]
     sizes = texture_sizes(materials, visible, quality, size)
     for part in draws:
@@ -481,10 +646,13 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
                              plan=plan), separators=(',', ':')).encode()
     if len(header) + 8 + sum(map(len, blocks)) > MAX_BYTES:
         raise ValueError('Model size')
-    return b''.join([struct.pack('<I', len(header)), header, bytes(-len(header) % 4), *blocks])
+    chunks = [struct.pack('<I', len(header)), header, bytes(-len(header) % 4), *blocks]
+    # The worker writes decoded blocks directly to the pipe without a
+    # second contiguous copy of the complete high-resolution payload.
+    return chunks if stream else b''.join(chunks)
 
 
-def load(path, cached='', quality=4096, state=None, known=(), live=False, geometry=''):
+def load(path, cached='', quality=4096, state=None, known=(), live=False, geometry='', stream=False):
     if quality not in (1024, 2048, 4096):
         raise ValueError('Texture quality')
     library.safe(path, library.WU)
@@ -500,7 +668,7 @@ def load(path, cached='', quality=4096, state=None, known=(), live=False, geomet
     stamp = hashlib.sha256((revision + str(live) + json.dumps(state or {}, sort_keys=True)).encode()).hexdigest()
     if not isinstance(known, dict):
         known = dict.fromkeys(known)
-    payload = b'' if stamp == cached else prepare(path, quality, state, known, revision, live, geometry)
+    payload = b'' if stamp == cached else prepare(path, quality, state, known, revision, live, geometry, stream)
     if payload and fingerprint() != revision:
         raise ValueError('Model changed')
     return stamp, payload
@@ -510,7 +678,7 @@ def run():
     request = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
     stamp, data = load(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]),
                        request.get('state'), request.get('known', ()),
-                       request.get('live', False), request.get('geometry', ''))
+                       request.get('live', False), request.get('geometry', ''), stream=True)
     # PyInstaller's windowed executable has no sys.stdout, but QProcess supplies
     # a pipe as the Windows standard output handle.
     if sys.stdout is None:
@@ -522,5 +690,6 @@ def run():
     else:
         output = sys.stdout.buffer
     output.write(stamp.encode('ascii'))
-    output.write(data)
+    for block in data:
+        output.write(block)
     output.flush()
