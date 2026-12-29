@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from widgets import *
 from PySide6.QtNetwork import QNetworkCookie
 def palette_init():
@@ -37,7 +37,7 @@ class CenterCombo(QComboBox):
   p.drawComplexControl(QStyle.CC_ComboBox,opt);p.setPen(self.palette().color(QPalette.ButtonText))
   r=self.rect()
   if not self.isEnabled() and self.property('direct'):
-   txt='Direct' if EN else 'Напрямую'
+   txt=tr_msg('Напрямую')
   elif self.count()>1:
    r=r.adjusted(0,0,-15,0);p.drawPixmap(self.width()-24,(self.height()-16)//2,16,16,art('expand_more'))
   p.drawText(r,Qt.AlignCenter,self.fontMetrics().elidedText(txt,Qt.ElideMiddle,r.width()-14))
@@ -84,9 +84,9 @@ class Bar(QFrame):
   l=stack(self,0,8,True);l.setContentsMargins(0,0,8,0);logo=Portrait();l.addWidget(logo);l.addSpacing(4)
   self.game=CenterCombo();self.game.addItems(GAME);self.game.setMinimumWidth(186);self.game.activated.connect(w.change);l.addWidget(self.game)
   self.status=label(l,'','dim',False,1);self.status.setAlignment(Qt.AlignCenter)
-  self.clean=Tick('Without mods' if EN else 'Без модов')
+  self.clean=Tick(tr_msg('Без модов'))
   self.clean.setCursor(Qt.PointingHandCursor)
-  self.clean.setToolTip('Launch the game without a mod loader' if EN else 'Запустить игру без загрузчика модов')
+  self.clean.setToolTip(tr_msg('Запустить игру без загрузчика модов'))
   self.clean.toggled.connect(w.sync_play);l.addWidget(self.clean);l.addSpacing(2)
   self.mode=CenterCombo();self.mode.setProperty("direct",True);self.mode.setMinimumWidth(132);l.addWidget(self.mode)
   self.play=btn(l,tr_msg('Играть'),w.launch,'go');self.play.setMinimumWidth(90);l.addSpacing(14)
@@ -192,7 +192,7 @@ class ReleaseUI:
   res=self.updateResult;del self.updateResult
   parent=QApplication.activeModalWidget() or self
   if isinstance(res,Exception):alarm(parent,res)
-  else:QMessageBox.information(parent,tr_msg('Обновления'),('Update complete' if EN else 'Обновление завершено')+'\n\n'+str(res).replace(', ','\n'))
+  else:QMessageBox.information(parent,tr_msg('Обновления'),tr_msg('Обновление завершено')+'\n\n'+str(res).replace(', ','\n'))
 class WorkLocal(QThread):
  done=Signal(object)
  def __init__(self,fun):super().__init__();self.fun=fun

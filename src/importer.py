@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from library import *
 from pathlib import PureWindowsPath as WP
 LIMIT=12*1024**3

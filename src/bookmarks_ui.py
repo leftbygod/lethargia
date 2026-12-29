@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from widgets import *
 from PySide6.QtWebEngineWidgets import QWebEngineView
 

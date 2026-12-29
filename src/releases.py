@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from library import *
 import hashlib, urllib.request, concurrent.futures
 FIX='WuWa Mod Fixer'
@@ -83,7 +83,7 @@ def prepare(update,folder,progress=None):
   return [(stage,AUR.parent)]
  if not (stage/'Resources/Bin/XXMI Launcher.exe').is_file():raise ValueError(tr_msg('Проверь формат XXMI Portable'))
  if old=='0.0':
-  if XX.exists():raise ValueError('XXMI folder already exists. Check its installation before continuing.')
+  if XX.exists():raise ValueError(tr_msg('Папка XXMI уже существует. Проверь установку перед продолжением.'))
   init_xxmi(stage,asset,new,folder,progress)
   return [(stage,XX)]
  # Keep package files, security, WWMI and its Mods junction outside the swap.
@@ -147,7 +147,7 @@ def fetch_component(repo,filename,folder,stage,progress=None):
   if version(manifest['version'])!=version(tag):raise ValueError(name)
   return manifest
  sig=re.search(r'## Signature\s+- ([a-zA-Z0-9+/=]+)',release['body'])
- if not sig:raise ValueError('Missing signature: '+name)
+ if not sig:raise ValueError(tr_msg('Нет подписи: ')+name)
  return dict(version=tag.lstrip('v'),signatures={name:sig[1]})
 def init_xxmi(stage,asset,new,folder,progress=None):
  import _winapi
@@ -185,6 +185,6 @@ def install_missing(names,progress=None):
  for n in names:
   if local(n)!='0.0':continue
   destination={FIX:FIXDIR,'XXMI':XX,'Aurora':AUR.parent}[n]
-  if os.path.lexists(destination):raise ValueError('Incomplete installation: '+str(destination))
+  if os.path.lexists(destination):raise ValueError(tr_msg('Неполная установка: ')+str(destination))
   updates.append(remote(n))
  if updates:install_all(updates,progress)

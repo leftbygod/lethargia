@@ -1,4 +1,3 @@
-from language import EN,tr_msg
 from library import *
 import hashlib,struct,array,mmap
 from PySide6.QtCore import Qt

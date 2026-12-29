@@ -1,8 +1,8 @@
 from widgets import *
+from language import tr_msg
 import library as lib
 import releases
 
-def say(en,ru):return en if EN else ru
 
 def roots(game):
  root=P(prefs().get('downloads',str(BASE/'Downloads'))) if game is None else lib.SP if game else lib.WU
@@ -20,7 +20,7 @@ def batch(source,paths,game,folder):
   if p==root or p==BASE or BASE.is_relative_to(p):raise ValueError(str(p))
   if p.is_dir():
    for d,subs,files in os.walk(p,followlinks=False,onerror=lambda e: (_ for _ in ()).throw(e)):
-    if any((P(d)/n).lstat().st_file_attributes&1024 for n in subs+files):raise ValueError(say('Cannot move a folder containing links','В папке есть ссылки'))
+    if any((P(d)/n).lstat().st_file_attributes&1024 for n in subs+files):raise ValueError(tr_msg('В папке есть ссылки'))
  tray.mkdir(exist_ok=True,parents=True)
  dest=tray/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex)
  dest.mkdir()
@@ -88,7 +88,7 @@ def idle(w):
 
 def confirm_removal(w,p,paths,folder,keep):
  d=QDialog(w);d.setFixedWidth(440)
- d.setWindowTitle(say('Remove folder and all contents?','Удалить папку со всем содержимым?') if folder else say('Remove mod?','Удалить мод?'))
+ d.setWindowTitle(tr_msg('Удалить папку со всем содержимым?') if folder else tr_msg('Удалить мод?'))
  l=stack(d,20,12)
  name=p.name if folder else title(p)
  heading=label(l,'','strong')
@@ -96,9 +96,9 @@ def confirm_removal(w,p,paths,folder,keep):
  heading.setToolTip(name)
  line=row(l)
  if paths[0].is_dir():
-  detail=say('Folder and all contents','Папка со всем содержимым')
+  detail=tr_msg('Папка со всем содержимым')
  else:
-  detail=say('Files','Файлов')+f' ({len(paths)})'
+  detail=tr_msg('Файлов ({count})', count=len(paths))
  label(line,detail,'dim',False,1)
  details=QPlainTextEdit();details.setReadOnly(True)
  details.setWordWrapMode(QTextOption.WrapAnywhere)
@@ -109,15 +109,15 @@ def confirm_removal(w,p,paths,folder,keep):
   visible=details.isHidden()
   if visible:d.collapsedHeight=d.height()
   details.setVisible(visible)
-  more.setText(say('Hide details','Скрыть') if visible else say('Details','Подробнее'))
+  more.setText(tr_msg('Скрыть') if visible else tr_msg('Подробнее'))
   l.activate();d.resize(d.width(),d.collapsedHeight+(details.height()+l.spacing() if visible else 0))
- more=btn(line,say('Details','Подробнее'),toggle,'quiet');more.setAutoDefault(False)
+ more=btn(line,tr_msg('Подробнее'),toggle,'quiet');more.setAutoDefault(False)
  l.addWidget(details)
- note=say('Restore from Settings → Removed mods.','Вернуть можно через «Настройки → Удалённые моды».') if keep else say('Backups are off. This cannot be undone.','Резервирование выключено. Восстановить файлы не получится.')
+ note=tr_msg('Вернуть можно через «Настройки → Удалённые моды».') if keep else tr_msg('Резервирование выключено. Восстановить файлы не получится.')
  label(l,note,'dim' if keep else 'rose',True)
  actions=row(l);actions.addStretch()
  cancel=btn(actions,tr_msg('Отмена'),d.reject);cancel.setDefault(True);cancel.setFocus()
- btn(actions,say('Remove','Удалить') if keep else say('Delete permanently','Удалить навсегда'),d.accept,'go').setAutoDefault(False)
+ btn(actions,tr_msg('Удалить') if keep else tr_msg('Удалить навсегда'),d.accept,'go').setAutoDefault(False)
  return d.exec()==QDialog.Accepted
 
 def remove_ui(w,p,folder=False):
@@ -130,24 +130,24 @@ def remove_ui(w,p,folder=False):
   record=batch(p,paths,game,folder)
   w.p=None;w.refresh()
   if not keep:purge(record.parent)
-  notify_saved(w,say('Moved to Removed mods','Перемещено в удалённые моды') if keep else say('Deleted','Удалено'))
+  notify_saved(w,tr_msg('Перемещено в удалённые моды') if keep else tr_msg('Удалено'))
  except Exception as e:alarm(w,e)
 
 def restore_ui(w,parent):
  try:
   idle(w);records=[(game,d,paths) for game in (w.game,None) for d,paths in removed(game)]
-  if not records:return QMessageBox.information(parent,'Lethargia',say('No removed mods or downloads.','Удалённых модов и загрузок нет.'))
-  d=QDialog(parent);d.setWindowTitle(say('Removed mods','Удалённые моды'));d.resize(570,370)
+  if not records:return QMessageBox.information(parent,'Lethargia',tr_msg('Удалённых модов и загрузок нет.'))
+  d=QDialog(parent);d.setWindowTitle(tr_msg('Удалённые моды'));d.resize(570,370)
   l=stack(d,16,12);items=QListWidget();l.addWidget(items)
   for game,directory,paths in records:
    prefix=tr_msg('Загрузки')+'  /  ' if game is None else ''
    more=f'  +{len(paths)-1}' if len(paths)>1 else ''
    items.addItem(directory.name[:15]+'   '+prefix+str(paths[0].relative_to(roots(game)[0]))+more)
    items.item(items.count()-1).setToolTip('\n'.join(str(p) for p in paths))
-  items.setCurrentRow(0);line=row(l);line.addStretch();btn(line,tr_msg('Отмена'),d.reject);btn(line,say('Restore','Восстановить'),d.accept,'go')
+  items.setCurrentRow(0);line=row(l);line.addStretch();btn(line,tr_msg('Отмена'),d.reject);btn(line,tr_msg('Восстановить'),d.accept,'go')
   if d.exec() and items.currentRow()>=0:
    idle(w);recover(*records[items.currentRow()]);w.refresh()
-   notify_saved(parent,say('Restored','Восстановлено'))
+   notify_saved(parent,tr_msg('Восстановлено'))
  except Exception as e:alarm(parent,e)
 
 def uninstall(name,keep=True):
@@ -189,14 +189,14 @@ def save_preferences(src):
   shutil.copyfile(f,tmp);os.replace(tmp,out)
 
 def uninstall_choice(parent,name):
- d=QDialog(parent);d.setWindowTitle(say('Uninstall ','Удалить ')+name+'?')
+ d=QDialog(parent);d.setWindowTitle(tr_msg('Удалить {name}?', name=name))
  l=stack(d,18,14);label(l,name,'h2')
- label(l,say('Mods and settings will be kept.','Моды и настройки сохранятся.'))
+ label(l,tr_msg('Моды и настройки сохранятся.'))
  def choose(keep):
-  if keep or QMessageBox.question(d,name,say('Permanently delete the component files?','Удалить файлы компонента навсегда?'))==QMessageBox.Yes:
+  if keep or QMessageBox.question(d,name,tr_msg('Удалить файлы компонента навсегда?'))==QMessageBox.Yes:
    d.done(1 if keep else 2)
- btn(l,say('Uninstall with backup','Удалить с резервной копией'),lambda:choose(True))
- btn(l,say('Delete permanently','Удалить без копии'),lambda:choose(False))
+ btn(l,tr_msg('Удалить с резервной копией'),lambda:choose(True))
+ btn(l,tr_msg('Удалить без копии'),lambda:choose(False))
  cancel=btn(l,tr_msg('Отмена'),d.reject);cancel.setDefault(True);cancel.setFocus()
  return {1:True,2:False}.get(d.exec())
 
@@ -221,7 +221,7 @@ def describe(d):
   else:
    if not (d/'previous-0').exists() or any(P(a).exists() for a,b in plan):raise ValueError(str(d))
    stamp=(d/'plan.json').stat().st_mtime
-  return stamp,say('Update','Обновление')+' '+', '.join(sorted({P(a).relative_to(d).parts[0] for a,b in plan}))
+  return stamp,tr_msg('Обновление')+' '+', '.join(sorted({P(a).relative_to(d).parts[0] for a,b in plan}))
  if not re.fullmatch(r'\d{8}-\d{6}-[a-f0-9]{32}',d.name):raise ValueError(str(d))
  f=d/'record.json';safe(f,d);meta=json.loads(read(f))
  stamp=float(meta.get('time',f.stat().st_mtime))
@@ -267,18 +267,18 @@ def review(w,parent,days,manual=False):
  idle(w)
  records=candidates(days)
  if not records:
-  if manual:QMessageBox.information(parent,'Lethargia',say('No matching backups.','Подходящих копий нет.'))
+  if manual:QMessageBox.information(parent,'Lethargia',tr_msg('Подходящих копий нет.'))
   return
- d=QDialog(parent);d.setWindowTitle(say('Backup cleanup','Очистка копий'));d.resize(580,380)
+ d=QDialog(parent);d.setWindowTitle(tr_msg('Очистка копий'));d.resize(580,380)
  l=stack(d,16,12)
- label(l,say('Delete these backups permanently?','Удалить эти копии навсегда?'),'h2')
- label(l,f'{len(records)}   /   {sum(a[3] for a in records)/1048576:.2f} MiB','dim')
+ label(l,tr_msg('Удалить эти копии навсегда?'),'h2')
+ label(l,tr_msg('{count}   /   {size:.2f} MiB', count=len(records), size=sum(a[3] for a in records)/1048576),'dim')
  items=QListWidget();l.addWidget(items)
  for directory,stamp,name,size in records:
-  item=QListWidgetItem(time.strftime('%Y-%m-%d',time.localtime(stamp))+f'    {size/1048576:.2f} MiB    '+name)
+  item=QListWidgetItem(time.strftime('%Y-%m-%d',time.localtime(stamp))+tr_msg('    {size:.2f} MiB    {name}', size=size/1048576, name=name))
   item.setToolTip(str(directory));items.addItem(item)
  r=row(l);r.addStretch();cancel=btn(r,tr_msg('Отмена'),d.reject);cancel.setDefault(True);cancel.setFocus()
- btn(r,say('Delete permanently','Удалить навсегда'),d.accept).setAutoDefault(False)
+ btn(r,tr_msg('Удалить навсегда'),d.accept).setAutoDefault(False)
  if not d.exec():
   if not manual:
    w.prefs['backupReminder']=time.time()+86400
@@ -288,7 +288,7 @@ def review(w,parent,days,manual=False):
  for directory,stamp,name,size in records:
   if describe(directory)!=(stamp,name) or measure(directory)!=size:raise ValueError(str(directory))
   purge(directory)
- notify_saved(parent,say('Backups deleted','Копии удалены'))
+ notify_saved(parent,tr_msg('Копии удалены'))
 
 def scheduled(w):
  if not w.isVisible() or w.isMinimized() or w.checking or QApplication.activeModalWidget() or not w.prefs.get('setupDone'):return
@@ -303,19 +303,19 @@ def options(w,parent):
  from flatui import Tick
  d=QDialog(parent);d.setWindowTitle(tr_msg('Резервные копии'));d.setFixedWidth(500)
  l=stack(d,18,14)
- keep=Tick(say('Keep removed mods and previous versions','Хранить удалённые моды и старые версии'))
+ keep=Tick(tr_msg('Хранить удалённые моды и старые версии'))
  keep.setChecked(w.prefs.get('keepBackups',True));l.addWidget(keep)
- r=row(l);label(r,say('Ask to clean up after (days)','Предлагать очистку через (дней)'));r.addStretch()
+ r=row(l);label(r,tr_msg('Предлагать очистку через (дней)'));r.addStretch()
  days=QSpinBox();days.setRange(1,3650);days.setValue(w.prefs.get('backupDays',90));days.setButtonSymbols(QAbstractSpinBox.NoButtons);days.setFixedWidth(75);days.setAlignment(Qt.AlignCenter)
  btn(r,'−',days.stepDown);r.addWidget(days);btn(r,'+',days.stepUp)
- label(l,say('Existing backups are only deleted with your approval. Uninstalling always offers a choice.','Существующие копии удаляются только с твоего согласия. При удалении загрузчика всегда есть выбор.'),'dim',True)
+ label(l,tr_msg('Существующие копии удаляются только с твоего согласия. При удалении загрузчика всегда есть выбор.'),'dim',True)
  def now():
   try:review(w,d,0,True)
   except Exception as e:alarm(d,e)
- r=row(l);btn(r,say('Open folder','Открыть папку'),lambda:shell(BASE/'backups'));btn(r,say('Review all backups','Проверить все копии'),now)
+ r=row(l);btn(r,tr_msg('Открыть папку'),lambda:shell(BASE/'backups'));btn(r,tr_msg('Проверить все копии'),now)
  r=row(l);r.addStretch();btn(r,tr_msg('Отмена'),d.reject);btn(r,tr_msg('Сохранить'),d.accept,'go')
  if d.exec():
   w.prefs.update(keepBackups=keep.isChecked(),backupDays=days.value(),backupReminder=0)
   dump(BASE/'user.json',w.prefs);w.next_review=0
   QTimer.singleShot(1000,lambda:scheduled(w))
-  notify_saved(parent,say('Backup settings saved','Настройки копий сохранены'))
+  notify_saved(parent,tr_msg('Настройки копий сохранены'))

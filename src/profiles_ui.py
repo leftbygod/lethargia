@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from widgets import *
 from flatui import Tick
 from library import scan
@@ -140,7 +140,7 @@ class Profiles(QDialog):
    if not name or name==tr_msg('Текущий набор'):return alarm(self,tr_msg('Укажи название'))
    chosen=self.selected()
    if not self.game and len({p.parent for k,n,p in self.rows if k in chosen})!=len(chosen):return alarm(self,tr_msg('Оставь один вариант на группу.'))
-   if name in self.db and QMessageBox.question(self,tr_msg('Пресеты'),tr_msg('Обновить «')+name+'»?')!=QMessageBox.Yes:return
+   if name in self.db and QMessageBox.question(self,tr_msg('Пресеты'),tr_msg('Обновить «{name}»?', name=name))!=QMessageBox.Yes:return
    data=snapshot(self.game,self.rows,chosen,self.box.isChecked())
    if self.path.is_file():shutil.copyfile(self.path,BASE/'backups'/('presets-'+uuid.uuid4().hex+'.json'))
    self.db[name]=data;dump(self.path,self.db)
@@ -151,6 +151,6 @@ class Profiles(QDialog):
   try:
    data=self.db[self.names.currentText()]
    if self.selected()!=set(data['on']):return alarm(self,tr_msg('Сохрани изменения перед применением.'))
-   if QMessageBox.question(self,tr_msg('Пресеты'),tr_msg('Применить «')+self.names.currentText()+tr_msg('»? Выбрано модов, ')+str(len(data['on'])),QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+   if QMessageBox.question(self,tr_msg('Пресеты'),tr_msg('Применить «{name}»? Выбрано модов, {count}', name=self.names.currentText(), count=len(data['on'])),QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
    apply_profile(data if self.box.isChecked() else dict(data,values={}),self.game);self.accept()
   except Exception as e:alarm(self,e)

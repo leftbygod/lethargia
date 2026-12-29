@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 import spf
 from pathlib import Path as P
 import re, json, os, shutil, time, uuid, subprocess, ctypes, stat, zipfile, tempfile, contextlib, threading
@@ -242,7 +242,7 @@ def silver_keys(p, deferred=None):
   seen.add(token)
   keys.append((0 if panel else 2,key,action,source.name,str(example)[:320]))
  def binding(source,text):
-  add('Map Button', 'Assign menu key in game' if EN else 'Назначить клавишу меню в игре',source,text,True)
+  add('Map Button', tr_msg('Назначить клавишу меню в игре'),source,text,True)
  def parse(text,source,explicit=False):
   if not isinstance(text,str):return
   if re.search(r'(?i)\bMap Button\s*\[\s*None\s*\]',text):binding(source,text)
@@ -254,7 +254,7 @@ def silver_keys(p, deferred=None):
     add(hint[1].upper(),tr_msg('Панель мода'),source,raw,True);continue
    key_line=re.fullmatch(r'''(?i)(?:hotkey|key|toggle key)\s*[:=]?\s*["'\x60]?('''+_SP_KEY+r''')["'\x60]?''',line)
    if key_line:
-    add(key_line[1], 'Mod key' if EN else 'Клавиша мода',source,raw);continue
+    add(key_line[1], tr_msg('Клавиша мода'),source,raw);continue
    for m in re.finditer(r'(?i)(?:^|[,;.!]\s*)(?:and\s+)?([^.,;!?()\[\]]{1,72}?)\s*[\[(]('+_SP_KEY+r')[\])]',line):
     if explicit or m[2].isupper() or m[2][0].isdigit():add(m[2],m[1],source,raw)
    m=re.fullmatch(r'(?i)(?:press\s+)?\[?('+_SP_KEY+r')\]?\s*(?::|=|[-–—]|\s+to\s+)\s*(.{1,72})',line)
@@ -311,7 +311,7 @@ def silver_keys(p, deferred=None):
       if is_menu:
        keys[:]=[row for row in keys if row[1]!=key or row[0]==0 or row[4].startswith('SPF ·')]
       if not any(row[1]==key for row in keys):
-       action=tr_msg('Панель мода') if is_menu else ('Mod key' if EN else 'Клавиша мода')
+       action=tr_msg('Панель мода') if is_menu else tr_msg('Клавиша мода')
        add(key,action,f,'Blueprint / InputKey',is_menu)
  except OSError:pass
  return sorted(keys,key=lambda k:k[0])
@@ -429,7 +429,7 @@ def replace_binding(p,src,new):
  f=p/src.rel;safe(f,p)
  if not f.is_file() or f.suffix.lower()!='.ini' or f.stat().st_size>15000000:raise ValueError(str(f))
  data=f.read_bytes()
- stale='File changed. Refresh the library.' if EN else 'Файл изменился. Обнови библиотеку.'
+ stale=tr_msg('Файл изменился. Обнови библиотеку.')
  if hashlib.sha256(data).digest()!=src.digest:raise ValueError(stale)
  lines=data.split(b'\n');line=lines[src.line]
  m=re.match(rb'(?i)([ \t]*(?:key|back|k\d+)[ \t]*=[ \t]*)(;|[^;\r\n]+?)([ \t]*(?:;.*)?\r?)$',line)
@@ -565,7 +565,7 @@ def play_ready(game,data,clean=False):
  except (ValueError,OSError,RuntimeError,TypeError,KeyError,AttributeError):return False
 
 def launch(game,clean=False):
- if SANDBOX:raise ValueError('Test profile' if EN else 'Тестовый профиль')
+ if SANDBOX:raise ValueError(tr_msg('Тестовый профиль'))
  if running(game):raise ValueError(tr_msg('Игра уже запущена'))
  exe=game_exe(game)
  if not exe.is_file():raise ValueError(str(exe))
@@ -588,12 +588,12 @@ def launch(game,clean=False):
  imp=config['Importers']['WWMI']['Importer']
  folder=WIN.parents[2]
  if P(imp.get('game_folder') or '.') not in (folder,folder.parent if folder.name.lower()=='wuthering waves game' else folder):
-  raise ValueError('Check the game folder in XXMI' if EN else 'Проверь папку игры в XXMI')
+  raise ValueError(tr_msg('Проверь папку игры в XXMI'))
  if (wwmi_dir(root,config)/'Mods').resolve()!=WU:raise ValueError(tr_msg('XXMI использует другую библиотеку'))
  return root/LOADER_EXES[game],['--nogui','--xxmi','WWMI'],root
 
 def open_app(exe,args,cwd):
- if SANDBOX:raise ValueError('Test profile' if EN else 'Тестовый профиль')
+ if SANDBOX:raise ValueError(tr_msg('Тестовый профиль'))
  if not exe.is_file():raise ValueError(str(exe))
  result=ctypes.windll.shell32.ShellExecuteW(None,'open',str(exe),' '.join(args) or None,str(cwd),0)
  if result==5:raise ValueError(tr_msg('Windows не дала разрешение на запуск.'))

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6.1
+
+- Centralized English and Russian interface text, including tooltips, dialogs, notifications and progress messages.
+- Added a language registry for future translations. Missing entries fall back to English. Mod names and external data stay as supplied.
+
 ## 0.1.6
 
 - The updater now supports three-part releases and four-part builds. This release installs as 0.1.6.0 and can receive subsequent builds such as 0.1.6.1.

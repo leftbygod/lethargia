@@ -1,6 +1,7 @@
-from widgets import (BASE, EN, QApplication, QColor, QDesktopServices, QDialog,
+from language import tr_msg
+from widgets import (BASE, QApplication, QColor, QDesktopServices, QDialog,
                      QIcon, QPainter, QPen, QPixmap, QPointF, QPolygonF, QUrl,
-                     Qt, QWidget, btn, dump, label, row, stack, tr_msg, notify_saved)
+                     Qt, QWidget, btn, dump, label, row, stack, notify_saved)
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtCore import QTimer, Signal, QRect
@@ -161,10 +162,10 @@ class MapOverlay(ResizeFrame, QDialog):
     def __init__(self, owner):
         super().__init__(None, Qt.Tool | Qt.WindowStaysOnTopHint)
         self.owner = owner
-        self.setWindowTitle('Game map' if EN else 'Карта игры')
+        self.setWindowTitle(tr_msg('Карта игры'))
         self.setMinimumSize(720, 400)
         self.header.setCursor(Qt.SizeAllCursor)
-        self.header.setToolTip('Drag to move' if EN else 'Перетащи окно за заголовок')
+        self.header.setToolTip(tr_msg('Перетащи окно за заголовок'))
         self.shortcut = QLabel('Alt + Shift + K', self.header)
         self.shortcut.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.shortcut.setStyleSheet('color:#dbe4ff;background:#303643;border:1px solid #495269;'
@@ -172,7 +173,7 @@ class MapOverlay(ResizeFrame, QDialog):
         self.shortcut.adjustSize()
         self.layout_box = stack(self, 0, 0)
         self.grip = MapGrip(self)
-        self.grip.setToolTip('Resize' if EN else 'Изменить размер')
+        self.grip.setToolTip(tr_msg('Изменить размер'))
         self.grip.setFixedSize(18, 18)
         self.escape = QShortcut(QKeySequence('Esc'), self, activated=self.hide)
 
@@ -253,10 +254,10 @@ class Maps(QWidget):
         self.export_timeout.setSingleShot(True)
         self.export_timeout.timeout.connect(self.export_failed)
         self.panel_button = btn(controls, '', self.toggle_sidebar)
-        self.panel_button.setToolTip('WUWABASE navigation' if EN else 'Навигация WUWABASE')
+        self.panel_button.setToolTip(tr_msg('Навигация WUWABASE'))
         self.update_panel_button()
-        self.progress = btn(controls, 'Progress code' if EN else 'Код прогресса', self.backup)
-        self.autosave = Tick('Autosave' if EN else 'Автосохранение')
+        self.progress = btn(controls, tr_msg('Код прогресса'), self.backup)
+        self.autosave = Tick(tr_msg('Автосохранение'))
         self.autosave.setCursor(Qt.PointingHandCursor)
         self.autosave.setFixedHeight(32)
         self.autosave.setChecked(owner.prefs.get('spAutosave', True))
@@ -264,8 +265,8 @@ class Maps(QWidget):
         self.autosave.toggled.connect(self.toggle_autosave)
         controls.addWidget(self.autosave)
         self.last_saved = {}
-        self.export_button = btn(controls, 'Export' if EN else 'Экспорт', self.export_sp)
-        self.import_button = btn(controls, 'Import' if EN else 'Импорт', self.import_sp)
+        self.export_button = btn(controls, tr_msg('Экспорт'), self.export_sp)
+        self.import_button = btn(controls, tr_msg('Импорт'), self.import_sp)
         btn(controls, tr_msg('Обновить'), lambda: self.views[self.current].reload())
         btn(controls, tr_msg('Браузер'), self.external)
         self.status = label(layout, '', 'dim', True)
@@ -335,9 +336,9 @@ class Maps(QWidget):
             dump(path, data)
             self.last_saved[build] = data
         except (OSError, ValueError, RecursionError):
-            self.message('Autosave failed.' if EN else 'Ошибка автосохранения.')
+            self.message(tr_msg('Ошибка автосохранения.'))
             return
-        notify_saved(self.owner, ('Map saved to ' if EN else 'Карта сохранена в ') + str(path.parent))
+        notify_saved(self.owner, tr_msg('Карта сохранена в {path}', path=path.parent))
 
     def message(self, text):
         self.status.setText(text)
@@ -349,21 +350,20 @@ class Maps(QWidget):
     def sp_page(self):
         view = self.views.get(1)
         if not self.ready or not view or view.url().host() != HOSTS[1]:
-            self.message('Wait for the map to load.' if EN else 'Дождись загрузки карты.')
+            self.message(tr_msg('Дождись загрузки карты.'))
             return
         return view.page()
 
     def export_failed(self):
         self.export_timeout.stop()
         self.export_pending = False
-        self.message('Export unavailable. Reload the map and try again.' if EN else
-                     'Экспорт недоступен. Обнови карту и попробуй снова.')
+        self.message(tr_msg('Экспорт недоступен. Обнови карту и попробуй снова.'))
 
     def export_sp(self):
         page = self.sp_page()
         if not page or self.export_pending:
             return
-        self.message('Preparing backup…' if EN else 'Готовлю копию…')
+        self.message(tr_msg('Готовлю копию…'))
         self.export_pending = True
         self.export_timeout.start(5000)
         page.runJavaScript("""
@@ -384,7 +384,7 @@ class Maps(QWidget):
             return
         folder = BASE / 'Exports'
         filename, _ = QFileDialog.getOpenFileName(
-            self, 'Import map progress' if EN else 'Импорт прогресса карты',
+            self, tr_msg('Импорт прогресса карты'),
             str(folder if folder.is_dir() else BASE), 'JSON (*.json)')
         if not filename:
             return
@@ -397,7 +397,7 @@ class Maps(QWidget):
             if not isinstance(backup, dict) or backup.get('format') != 'silvernia':
                 raise ValueError()
         except (OSError, ValueError, RecursionError):
-            self.message('Invalid map backup.' if EN else 'Неверный файл прогресса карты.')
+            self.message(tr_msg('Неверный файл прогресса карты.'))
             return
         if self.sp_page() is not page:
             return
@@ -418,10 +418,9 @@ class Maps(QWidget):
         """
         def loaded(ok):
             if ok:
-                self.message('Merge adds progress. Replace overwrites it.' if EN else
-                             'Merge добавит отметки. Replace заменит текущий прогресс.')
+                self.message(tr_msg('Merge добавит отметки. Replace заменит текущий прогресс.'))
             else:
-                self.message('Import unavailable. Reload the map.' if EN else 'Импорт недоступен. Обнови карту.')
+                self.message(tr_msg('Импорт недоступен. Обнови карту.'))
         page.runJavaScript(script + '(' + json.dumps(raw) + ')', loaded)
 
     def download_backup(self, request):
@@ -436,12 +435,11 @@ class Maps(QWidget):
             folder.mkdir(exist_ok=True)
         except OSError:
             request.cancel()
-            self.message('Could not create the Exports folder.' if EN else
-                         'Не удалось создать папку Exports.')
+            self.message(tr_msg('Не удалось создать папку Exports.'))
             return
         default_name = f'SilverPalace-map-{datetime.now():%Y-%m-%d_%H-%M-%S}.json'
         filename, _ = QFileDialog.getSaveFileName(
-            self, 'Save map progress' if EN else 'Сохранить прогресс карты',
+            self, tr_msg('Сохранить прогресс карты'),
             str(folder / default_name), 'JSON (*.json)')
         if not filename:
             request.cancel()
@@ -453,15 +451,14 @@ class Maps(QWidget):
         def completed():
             if request.isFinished():
                 if request.state() == request.DownloadState.DownloadCompleted:
-                    self.message(('Saved ' if EN else 'Сохранено ') + path.name)
+                    self.message(tr_msg('Сохранено {name}', name=path.name))
                 else:
-                    self.message('Could not save the file.' if EN else 'Не удалось сохранить файл.')
+                    self.message(tr_msg('Не удалось сохранить файл.'))
         request.isFinishedChanged.connect(completed)
         request.accept()
 
     def update_panel_button(self):
-        self.panel_button.setText(('Show menu' if EN else 'Показать меню') if self.hidden
-                                  else ('Hide menu' if EN else 'Скрыть меню'))
+        self.panel_button.setText(tr_msg('Показать меню' if self.hidden else 'Скрыть меню'))
 
     def toggle_sidebar(self):
         self.hidden = not self.hidden
@@ -517,8 +514,7 @@ class Maps(QWidget):
             self.apply_sidebar()
             self.check_progress()
         if self.current == game:
-            self.status.setText('Map unavailable. Try opening it in your browser.' if EN else
-                                'Карта недоступна. Попробуй открыть её в браузере.')
+            self.status.setText(tr_msg('Карта недоступна. Попробуй открыть её в браузере.'))
             self.status.setVisible(not ok)
 
     def external(self):
@@ -533,23 +529,22 @@ class Maps(QWidget):
         dialog.setWindowTitle('WUWABASE')
         dialog.setFixedWidth(490)
         layout = stack(dialog, 20, 10)
-        label(layout, 'Progress code' if EN else 'Код прогресса', 'h2')
-        label(layout, ('Your code is saved automatically. To restore it, copy it into Progress → Restore on the map.') if EN else
-                      ('Код сохраняется автоматически. Для восстановления скопируй его в Progress → Restore на карте.'), 'dim', True)
+        label(layout, tr_msg('Код прогресса'), 'h2')
+        label(layout, tr_msg('Код сохраняется автоматически. Для восстановления скопируй его в Progress → Restore на карте.'), 'dim', True)
         from PySide6.QtWidgets import QPlainTextEdit
         code = QPlainTextEdit(self.owner.prefs.get('wuMapCode', ''))
         code.setFixedHeight(94)
         layout.addWidget(code)
         actions = row(layout)
-        btn(actions, 'Paste' if EN else 'Вставить', lambda: code.setPlainText(QApplication.clipboard().text()))
-        copy = btn(actions, 'Copy' if EN else 'Копировать', lambda: QApplication.clipboard().setText(code.toPlainText()))
+        btn(actions, tr_msg('Вставить'), lambda: code.setPlainText(QApplication.clipboard().text()))
+        copy = btn(actions, tr_msg('Копировать'), lambda: QApplication.clipboard().setText(code.toPlainText()))
         def save():
             value = code.toPlainText().strip()
             if value and len(value) <= 1024**2:
                 self.owner.prefs['wuMapCode'] = value
                 dump(BASE / 'user.json', self.owner.prefs)
                 dialog.accept()
-        store = btn(actions, 'Save' if EN else 'Сохранить', save, 'go')
+        store = btn(actions, tr_msg('Сохранить'), save, 'go')
         def validate():
             valid = 0 < len(code.toPlainText().strip()) <= 1024**2
             store.setEnabled(valid)

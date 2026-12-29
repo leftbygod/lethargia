@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from widgets import *
 from flatui import Tick,CenterCombo
 import hashlib
@@ -102,4 +102,8 @@ class Fixer(QDialog):
  def completed(self):
   self.busy(False);self.progress.setRange(0,1);self.progress.setValue(int(self.task.ok))
   s=self.task.summary
-  self.state.setText(((tr_msg('Проверка без записи') if self.testing else tr_msg('Готово')) if self.task.ok else tr_msg('Ошибка, проверь отчёт'))+((f"    Processed {s.get('success_count',0)}, skipped {s.get('skipped_count',0)}, errors {s.get('failure_count',0)}" if EN else f"    Обработано {s.get('success_count',0)}, пропущено {s.get('skipped_count',0)}, ошибок {s.get('failure_count',0)}") if s else ''))
+  state=tr_msg('Проверка без записи' if self.testing else 'Готово') if self.task.ok else tr_msg('Ошибка, проверь отчёт')
+  if s:
+   state+=tr_msg('    Обработано {processed}, пропущено {skipped}, ошибок {errors}',
+                 processed=s.get('success_count',0), skipped=s.get('skipped_count',0), errors=s.get('failure_count',0))
+  self.state.setText(state)

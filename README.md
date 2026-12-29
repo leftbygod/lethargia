@@ -23,7 +23,7 @@ Manage character libraries, switch between mod presets, edit supported hotkeys a
 1. Download **Lethargia-Setup.exe** from [GitHub Releases](https://github.com/leftbygod/lethargia/releases). Choose an empty or new folder with write access. Lethargia starts automatically.
 2. Use **Auto-detect** or **Browse** to locate games and existing loaders. Select the components you need. Leave a selected loader’s folder blank to install it. Existing XXMI installations need WWMI.
 3. Choose a game, open **Library** and select **Add** to import a mod. You can also browse GameBanana or choose an existing library in **Settings**.
-4. Select **Play** after the game folder and loader are configured. Select **Without mods** to launch directly from the game folder. Open **Settings → Installation** to access the loaders and available game launchers. To change the interface language, select **Russian** in Settings and restart.
+4. Select **Play** after the game folder and loader are configured. Select **Without mods** to launch directly from the game folder. Open **Settings → Installation** to access the loaders and available game launchers. To change the interface language, select **English** or **Русский** in Settings and restart.
 
 | Game | Loader | Default library |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ WuWaBase progress codes are saved locally. Silver Palace Interactive Map support
 
 ## Local data and updates
 
-The updater treats `0.1.6` and `0.1.6.0` as the same version. Starting with this release, it also recognizes later builds such as `0.1.6.1`.
+The updater treats `0.1.6` and `0.1.6.0` as the same version. It recognizes `0.1.6.1` as a newer build.
 
 Settings, browser sessions, downloads and backups are kept in the installation folder by default. To update manually, exit through the tray, run the new installer, select your existing Lethargia folder and confirm **Update**. Lethargia checks stable public GitHub releases at startup after initial setup. By default it asks before installing an update. Enable automatic installation in Settings to let Lethargia update and restart itself when idle. Select **Check for updates** in Settings to check manually without saving pending edits or closing Settings. Manual checks ask before installing updates. The app verifies the installer size and SHA-256 digest and keeps a backup of the previous version.
 

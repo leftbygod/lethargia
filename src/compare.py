@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from widgets import *
 from library import prefs
 import recovery,menu_maker,modelcover,concurrent.futures,preview_worker,library,threading
@@ -107,9 +107,9 @@ class Compare(QWidget):
    visit=None
    if url:
     caption=mod_sources.short_url(url)
-    visit=menu.addAction(('Open ' if EN else 'Открыть ')+caption.replace('&','&&'))
-   source=menu.addAction('Mod source' if EN else 'Источник мода')
-   remove=menu.addAction('Remove mod' if EN else 'Удалить мод')
+    visit=menu.addAction(tr_msg('Открыть {name}', name=caption.replace('&','&&')))
+   source=menu.addAction(tr_msg('Источник мода'))
+   remove=menu.addAction(tr_msg('Удалить мод'))
    choice=menu.exec(dots.mapToGlobal(dots.rect().bottomLeft()))
    if visit and choice==visit:QDesktopServices.openUrl(QUrl(url))
    elif choice==source:mod_sources.source_dialog(self.owner,p)
@@ -118,8 +118,8 @@ class Compare(QWidget):
   icon=QPixmap(96,48);icon.fill(Qt.transparent)
   painter=QPainter(icon);painter.setRenderHint(QPainter.Antialiasing);painter.setPen(Qt.NoPen);painter.setBrush(QColor('#d6dbe2'))
   for x in (16,48,80):painter.drawEllipse(QPointF(x,24),8,8)
-  painter.end();dots.setIcon(QIcon(icon));dots.setIconSize(QSize(24,12));dots.setAccessibleName('Mod actions' if EN else 'Действия с модом')
-  dots.setToolTip('Mod actions' if EN else 'Действия с модом')
+  painter.end();dots.setIcon(QIcon(icon));dots.setIconSize(QSize(24,12));dots.setAccessibleName(tr_msg('Действия с модом'))
+  dots.setToolTip(tr_msg('Действия с модом'))
   state=label(r,tr_msg('Включён') if on else tr_msg('Выключен'),'mint' if on else 'rose')
   center=row(l,9);left=stack();center.addLayout(left,5)
   token=str(p.parent/clean(p));prefs=self.owner.prefs
@@ -136,7 +136,7 @@ class Compare(QWidget):
       size=pm.size().scaled(self.size(),Qt.KeepAspectRatio);rect=QRect(QPoint(),size);rect.moveCenter(self.rect().center());painter.drawPixmap(rect,pm)
     else:
      painter.setPen(QPen(QColor(210,226,240,40),1));painter.setBrush(QColor(9,13,22,44));painter.drawRoundedRect(self.rect().adjusted(2,2,-2,-2),4,4)
-     message=ui_pair('Preparing preview…','Готовим превью…') if pending else tr_msg('Нет превью')
+     message=tr_msg('Готовим превью…') if pending else tr_msg('Нет превью')
      painter.setPen(QColor('#c3cdd9'));painter.setFont(font(14,True));painter.drawText(self.rect(),Qt.AlignCenter,message)
     painter.end()
   v=Photo();v.setCursor(Qt.PointingHandCursor);v.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding);left.addWidget(v,1)
@@ -170,7 +170,7 @@ class Compare(QWidget):
   def show_keys(keys):
    if not keys:return
    right=stack();center.addLayout(right,4)
-   heading=ui_pair('SPF controls','Управление SPF') if any(k[4].startswith('SPF ·') for k in keys) else tr_msg('КЛАВИШИ    ')+str(len(keys))
+   heading=tr_msg('Управление SPF') if any(k[4].startswith('SPF ·') for k in keys) else tr_msg('КЛАВИШИ    ')+str(len(keys))
    label(right,heading,'cap');body=area(right)
    for rank,key,name,file,src in keys:
     block=panel(body,'hot',8,5);lab=label(block,name,'mint' if rank==0 else 'dim',True);lab.setToolTip(file+'\n'+src);key_widget(block,self.owner,self.owner,p,key,name,file,src)
@@ -199,7 +199,7 @@ class Compare(QWidget):
     pos=next((i for i,f in enumerate(images) if f.name==chosen),len(ready) if cover and len(images)>len(ready) else 0)
     src=images[pos]
     controls.setVisible(len(images)>1);num.setText(f'{pos+1} / {len(images)}')
-    v.setToolTip(('Color preview is approximate. Right-click to enlarge.' if EN else 'Цвета приблизительные. ПКМ — увеличить.') if src.name.endswith('-color.png') else tr_msg('Статичная модель без текстур. Правая кнопка — увеличить. Левая — переключить мод.'));v.update()
+    v.setToolTip(tr_msg('Цвета приблизительные. ПКМ — увеличить.') if src.name.endswith('-color.png') else tr_msg('Статичная модель без текстур. Правая кнопка — увеличить. Левая — переключить мод.'));v.update()
    if cached and deferred:
     key_timer=QTimer(v)
     def update_keys():
@@ -212,5 +212,5 @@ class Compare(QWidget):
   actions=row(l,6)
   btn(actions,tr_msg('Выключить') if on else tr_msg('Включить'),partial(self.owner.toggle,p),'quiet')
   btn(actions,tr_msg('Превью'),zoom,'quiet');btn(actions,tr_msg('Папка'),partial(shell,p if p.is_dir() else p.parent),'quiet')
-  if p.is_dir():btn(actions,'INI',lambda:Detail.edit(self,p),'quiet')
+  if p.is_dir():btn(actions,tr_msg('INI'),lambda:Detail.edit(self,p),'quiet')
   return c

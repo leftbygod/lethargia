@@ -11,7 +11,7 @@ if __name__=='__main__' and '--mcp' in sys.argv:
  from bridge import serve
  serve();sys.exit()
 from widgets import *
-from language import EN,tr_msg
+from language import LANGUAGE, LANGUAGES, tr_msg
 from setup_ui import Setup,LauncherSettings
 import recovery, downloads
 from bookmarks_ui import Bookmarks
@@ -58,7 +58,7 @@ class Overlay(QWidget):
   self.setFixedHeight(min(750,a.height()-30));pos=self.host.prefs.get('overlay')
   if pos and QGuiApplication.screenAt(QPoint(*pos)):self.move(*pos)
   else:self.move(a.right()-self.width()-18,a.top()+(a.height()-self.height())//2)
-  self.tip.setText(tr_msg('Закрой панель и нажми F10 в игре') if not self.host.game else ('Changes may require a game restart' if EN else 'Может потребоваться перезапуск игры'))
+  self.tip.setText(tr_msg('Закрой панель и нажми F10 в игре') if not self.host.game else tr_msg('Может потребоваться перезапуск игры'))
   self.show();self.raise_();self.activateWindow()
  def hideEvent(self,e):
   self.host.prefs['overlay']=[self.x(),self.y()];dump(PREF,self.host.prefs);super().hideEvent(e)
@@ -93,13 +93,13 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   dump(PREF,self.prefs);DOWNLOADS.mkdir(parents=True,exist_ok=True)
   self.game=0;self.groups=[];self.g=self.p=None;self.tiles=[];self.filter=0;self.page=0;self.browser=None;self.worker=None;self.pending_imports=[];self.locked=False
   root=MatteRoot();root.setObjectName("matte");root.setAttribute(Qt.WA_StyledBackground);self.setCentralWidget(root);vertical=stack(root,0,0);self.barTop=Bar(self);vertical.addWidget(self.barTop);l=row(vertical,0)
-  if SANDBOX:self.setWindowTitle('Lethargia Test')
+  if SANDBOX:self.setWindowTitle(tr_msg('Lethargia Test'))
   self.hint=self.barTop.status;self.games=self.barTop.game;self.play=self.barTop.play;self.mode=self.barTop.mode
   side=panel(l,'sidebar',8,8);side.parentWidget().setFixedWidth(54);side.addStretch()
   self.nav=[]
   for i,(name,tip) in enumerate([('dashboard',tr_msg('Библиотека')),('banana','GameBanana'),('file_download',tr_msg('Загрузки')),('link',tr_msg('Ссылки'))]):
    self.nav.append(iconbtn(side,name,tip,partial(self.showpage,(0,2,3,4)[i]),True,23))
-  self.map_button=iconbtn(side,'','Map' if EN else 'Карта',partial(self.showpage,6),True,23)
+  self.map_button=iconbtn(side,'',tr_msg('Карта'),partial(self.showpage,6),True,23)
   self.map_button.setIcon(map_ui.map_icon())
   self.maps=None
   self.map_overlay=map_ui.MapOverlay(self)
@@ -109,7 +109,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.fixbtn=iconbtn(side,'build',tr_msg('Исправить моды WuWa'),self.open_fixer)
   iconbtn(side,'folder',tr_msg('Папка модов'),lambda:shell([WU,SP][self.game]))
   iconbtn(side,'keyboard',tr_msg('Быстрая панель, Alt + Shift + M'),lambda:self.overlay.toggle())
-  iconbtn(side,'account_circle','About and credits' if EN else 'О программе и авторах',self.credits)
+  iconbtn(side,'account_circle',tr_msg('О программе и авторах'),self.credits)
   iconbtn(side,'settings',tr_msg('Настройки'),self.settings)
   self.center=QStackedWidget();self.center.setObjectName("workspace");l.addWidget(self.center,1)
   self.home=QWidget();self.center.addWidget(self.home);h=stack(self.home,0,0,True)
@@ -127,10 +127,10 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.overlay=Overlay(self);self.hot=GlobalKey();self.hot.overlay=self.overlay;QApplication.instance().installNativeEventFilter(self.hot)
   self.registered=not SANDBOX and ctypes.windll.user32.RegisterHotKey(None,317,0x4005,ord('M'))
   self.map_registered=not SANDBOX and ctypes.windll.user32.RegisterHotKey(None,318,0x4005,ord('K'))
-  self.map_tip=('Map overlay' if EN else 'Карта поверх игры')+' — Alt + Shift + K'
-  if not self.map_registered and not SANDBOX:self.map_tip+=' ('+('shortcut in use' if EN else 'сочетание занято')+')'
+  self.map_tip=tr_msg('Карта поверх игры')+' — Alt + Shift + K'
+  if not self.map_registered and not SANDBOX:self.map_tip+=' ('+tr_msg('сочетание занято')+')'
   self.map_button.setToolTip(self.map_tip)
-  self.hint.setText('TEST' if SANDBOX else '' if self.registered else tr_msg('Alt + Shift + M занято'))
+  self.hint.setText(tr_msg('TEST') if SANDBOX else '' if self.registered else tr_msg('Alt + Shift + M занято'))
 
   self.reflow=QTimer(self);self.reflow.setSingleShot(True);self.reflow.timeout.connect(self.layoutgrid)
   self.change(0);self.showpage(0);QTimer.singleShot(100,self.layoutgrid)
@@ -187,9 +187,9 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   ready=play_ready(self.game,self.prefs,clean)
   self.play.setEnabled(ready and self.games.isEnabled() and not self.updating and self.mode.currentIndex()==0)
   tip=''
-  if SANDBOX:tip='Game launch is disabled in this test profile.' if EN else 'Запуск отключён в тестовом профиле.'
-  elif not ready and clean:tip='Select the game folder in Settings → Installation.' if EN else 'Укажи папку игры в разделе «Настройки → Установка».'
-  elif not ready:tip='Open Settings → Installation to connect the game and its loader.' if EN else 'Подключи игру и загрузчик в разделе «Настройки → Установка».'
+  if SANDBOX:tip=tr_msg('Запуск отключён в тестовом профиле.')
+  elif not ready and clean:tip=tr_msg('Укажи папку игры в разделе «Настройки → Установка».')
+  elif not ready:tip=tr_msg('Подключи игру и загрузчик в разделе «Настройки → Установка».')
   self.play.setToolTip(tip)
  def refresh(self,want=None):
   self.sync_play()
@@ -198,7 +198,9 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if not g:g=next((x for x in self.groups if x[0]==self.prefs.get('last','')),self.groups[0] if self.groups else None)
   self.g=g;self.p=want if g and want in g[2] else (next((p for p in g[2] if active(p)),g[2][0] if g[2] else None) if g else None)
   count=sum(len(x[2]) for x in self.groups);on=sum(active(p) for x in self.groups for p in x[2]);conf=sum(self.conflict(g) for g in self.groups)
-  self.stats.setText((f'{count} mods, {on} enabled' if EN else f'Модов {count}, активно {on}')+((f'\nGroups with conflicts, {conf}' if EN else f'\nКонфликты в группах: {conf}') if conf else ''))
+  stats=tr_msg('Модов {count}, активно {on}', count=count, on=on)
+  if conf:stats+=tr_msg('\nКонфликты в группах: {conf}', conf=conf)
+  self.stats.setText(stats)
   self.render();self.detail.fill(g,self.p);QTimer.singleShot(0,self.scrollto)
   if self.game and self.prefs.get('showIcons',True):self.feed.silver_icons()
   if self.overlay.isVisible():self.overlay.sync()
@@ -226,20 +228,20 @@ class Main(Chrome,ReleaseUI,QMainWindow):
    w=QLabel(tr_msg('Нет совпадений') if self.groups else tr_msg('Нет модов'));w.setObjectName('dim');w.setWordWrap(True);self.tiles=[w]
   self.layoutgrid();self.sc.verticalScrollBar().setValue(0)
  def icon_menu(self,t,g,pos):
-  m=QMenu(self);choose=m.addAction('Choose folder icon' if EN else 'Выбрать иконку папки')
-  reset=m.addAction('Automatic icon' if EN else 'Подобрать автоматически')
+  m=QMenu(self);choose=m.addAction(tr_msg('Выбрать иконку папки'))
+  reset=m.addAction(tr_msg('Подобрать автоматически'))
   token=group_token(g);icons=self.prefs.setdefault('folderIcons',{});reset.setEnabled(token in icons)
   remove=None
   if g[1] not in (WU,SP):
-   m.addSeparator();remove=m.addAction('Remove folder' if EN else 'Удалить папку')
+   m.addSeparator();remove=m.addAction(tr_msg('Удалить папку'))
   action=m.exec(t.mapToGlobal(pos))
   if remove is not None and action==remove:return recovery.remove_ui(self,g[1],True)
   if not action:return
   if action==choose:
-   file=QFileDialog.getOpenFileName(self,choose.text(),'','Images (*.png *.webp *.jpg *.jpeg *.ico)')[0]
+   file=QFileDialog.getOpenFileName(self,choose.text(),'',tr_msg('Изображения (*.png *.webp *.jpg *.jpeg *.ico)'))[0]
    if not file:return
    try:
-    if P(file).stat().st_size>16000000 or QImageReader(file).read().isNull():raise ValueError('Invalid image' if EN else 'Ошибка изображения')
+    if P(file).stat().st_size>16000000 or QImageReader(file).read().isNull():raise ValueError(tr_msg('Ошибка изображения'))
     dest=BASE/'covers/icons'/(uuid.uuid4().hex+P(file).suffix.lower());dest.parent.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(file,dest);icons[token]=dest.name
    except Exception as exc:return alarm(self,exc)
@@ -254,8 +256,12 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.detail.arrange()
  def toggle(self,p):
   try:
-   if p.parent==WU and active(p) and QMessageBox.question(self,tr_msg('Общий мод'),tr_msg('Отключить ')+title(p)+tr_msg('? От него могут зависеть другие моды.'))!=QMessageBox.Yes:return
-   dest=switch(p);self.refresh(dest);self.status.setText((tr_msg('Включено, ') if active(dest) else tr_msg('Выключено, '))+title(dest)+(tr_msg('   /   В игре нажми F10') if not self.game else (('   /   Restart Silver Palace if the change is not visible.' if EN else '   /   Если мод не появился, перезапусти Silver Palace.') if running(1) else '')))
+   if p.parent==WU and active(p) and QMessageBox.question(self,tr_msg('Общий мод'),tr_msg('Отключить {name}? От него могут зависеть другие моды.', name=title(p)))!=QMessageBox.Yes:return
+   dest=switch(p);self.refresh(dest)
+   status=tr_msg('Включено, {name}' if active(dest) else 'Выключено, {name}', name=title(dest))
+   if not self.game:status+=tr_msg('   /   В игре нажми F10')
+   elif running(1):status+=tr_msg('   /   Если мод не появился, перезапусти Silver Palace.')
+   self.status.setText(status)
   except Exception as e:alarm(self.overlay if self.overlay.isVisible() else self,e)
  def revert(self):
   try:self.refresh(undo());self.status.setText(tr_msg('Переключение отменено'))
@@ -275,7 +281,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   elif time.monotonic()<self.deadline:QTimer.singleShot(2000,self.checkrun)
   else:
    if self.deadline:
-    self.hint.setText(('Check the game launcher' if EN else 'Проверь лаунчер игры') if self.barTop.clean.isChecked() else tr_msg('Запуск не подтверждён. Проверь Steam и журнал загрузчика.'))
+    self.hint.setText(tr_msg('Проверь лаунчер игры') if self.barTop.clean.isChecked() else tr_msg('Запуск не подтверждён. Проверь Steam и журнал загрузчика.'))
    self.play.setText(tr_msg('Играть'));self.games.setEnabled(True);self.sync_play()
  def setup_ui(self):
   if self.updating or self.checking or self.jobs_busy() or self.validating() or self.worker and self.worker.isRunning():return alarm(self,tr_msg('Дождись завершения проверки'))
@@ -284,38 +290,38 @@ class Main(Chrome,ReleaseUI,QMainWindow):
  def credits(self):
   import hub_update
   dialog=QDialog(self)
-  dialog.setWindowTitle('About Lethargia' if EN else 'О Lethargia')
+  dialog.setWindowTitle(tr_msg('О Lethargia'))
   dialog.setMinimumWidth(540)
   layout=stack(dialog,20,12)
   title=row(layout)
   label(title,'Lethargia','title',False,1)
   label(title,hub_update.installed(),'dim')
-  label(layout,'Created by leftbygod' if EN else 'Автор проекта — leftbygod','strong')
+  label(layout,tr_msg('Автор проекта — leftbygod'),'strong')
   repo='https://github.com/'+hub_update.REPO
   links=row(layout)
   for text,url in [('GitHub · leftbygod','https://github.com/leftbygod'),
-                   ('Source code' if EN else 'Исходный код',repo),
-                   ('Releases' if EN else 'Релизы',repo+'/releases'),
-                   ('Report a bug' if EN else 'Сообщить об ошибке',repo+'/issues')]:
+                   (tr_msg('Исходный код'),repo),
+                   (tr_msg('Релизы'),repo+'/releases'),
+                   (tr_msg('Сообщить об ошибке'),repo+'/issues')]:
    btn(links,text,lambda url=url:QDesktopServices.openUrl(QUrl(url)))
-  label(layout,'Credits' if EN else 'Авторы и источники','cap')
+  label(layout,tr_msg('Авторы и источники'),'cap')
   for subject,credit in [
    ('XXMI · WWMI · XXMI Updater','SpectrumQT'),
    ('Aurora','Daturaxoxo · Aurora Team'),
    ('WuWa Mod Fixer','Moonholder'),
    ('3DMigoto · Deviare-InProcess','3DMigoto contributors · Nektra'),
-   ('Interface and preview inspiration' if EN else 'Идеи интерфейса и превью','Nahida Desktop · myparsleycat'),
-   ('Maps' if EN else 'Карты','WuWaBase · Silver Palace Interactive Map'),
-   ('Mod catalog' if EN else 'Каталог модов','GameBanana'),
-   ('Icons and fonts' if EN else 'Иконки и шрифты','Google Material Icons · Twemoji · Nunito · Great Vibes')]:
+   (tr_msg('Идеи интерфейса и превью'),'Nahida Desktop · myparsleycat'),
+   (tr_msg('Карты'),'WuWaBase · Silver Palace Interactive Map'),
+   (tr_msg('Каталог модов'),'GameBanana'),
+   (tr_msg('Иконки и шрифты'),'Google Material Icons · Twemoji · Nunito · Great Vibes')]:
    line=row(layout)
    label(line,subject,'dim',False,1)
    label(line,credit,'',True,2)
   actions=row(layout)
-  btn(actions,'Full credits' if EN else 'Полный список авторов',
+  btn(actions,tr_msg('Полный список авторов'),
       lambda:QDesktopServices.openUrl(QUrl(repo+'/blob/main/THIRD_PARTY_NOTICES.md')))
   if (BASE/'Licenses').is_dir():
-   btn(actions,'Licenses' if EN else 'Лицензии',lambda:shell(BASE/'Licenses'))
+   btn(actions,tr_msg('Лицензии'),lambda:shell(BASE/'Licenses'))
   actions.addStretch()
   btn(actions,tr_msg('Закрыть'),dialog.accept)
   dialog.exec()
@@ -325,15 +331,17 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   import library,widgets,importer,_winapi
   d=QDialog(self);d.setWindowTitle(tr_msg('Настройки'));d.setMinimumWidth(615);l=stack(d,18,8)
   r=row(l);label(r,GAME[self.game],'h2',False,1)
-  helptext=(tr_msg('Папка модов Silver Palace. Связь с игрой настраивается в мастере.') if self.game else ('Choose the WuWa mods folder. New character folders are created directly inside it.' if EN else 'Выбери папку модов WuWa. Новые папки персонажей создаются прямо в ней.'))+'\n'+str(SP if self.game else WU)
+  helptext=(tr_msg('Папка модов Silver Palace. Связь с игрой настраивается в мастере.') if self.game else tr_msg('Выбери папку модов WuWa. Новые папки персонажей создаются прямо в ней.'))+'\n'+str(SP if self.game else WU)
   iconbtn(r,'help',helptext,lambda:QMessageBox.information(d,tr_msg('Папки модов'),helptext),size=19)
   def preferences():
    if self.updating or self.checking or self.jobs_busy() or self.validating() or self.worker and self.worker.isRunning():return alarm(d,tr_msg('Дождись завершения проверки'))
    try:LauncherSettings(d,self.game).exec()
    except Exception as e:alarm(d,e)
-  r=row(l);btn(r,'Installation' if EN else 'Установка',lambda:(d.reject(),self.setup_ui()))
-  btn(r,('Settings for ' if EN else 'Настройки ')+('Aurora' if self.game else 'XXMI'),preferences)
-  r.addStretch();language=CenterCombo();language.setMinimumWidth(132);language.addItems(['Русский','English']);language.setCurrentIndex(int(self.prefs.get('language','en')=='en'));r.addWidget(language)
+  r=row(l);btn(r,tr_msg('Установка'),lambda:(d.reject(),self.setup_ui()))
+  btn(r,tr_msg('Настройки {name}', name='Aurora' if self.game else 'XXMI'),preferences)
+  r.addStretch();language=CenterCombo();language.setMinimumWidth(132)
+  for code,(name,_) in LANGUAGES.items():language.addItem(name,code)
+  language.setCurrentIndex(language.findData(LANGUAGE));r.addWidget(language)
   language.setToolTip(tr_msg('Язык изменится после перезапуска'))
   paths=[]
   for name,path in [(tr_msg('Папка модов'),SP if self.game else WU),(tr_msg('Загрузки'),DOWNLOADS)]:
@@ -366,7 +374,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   else:btn(l,tr_msg('Найти автоматически'),detect)
   label(l,tr_msg('Браузер и обновления'),'cap')
   checks={}
-  for k,txt,default in [('colorPreview','Color previews (beta)' if EN else 'Цветные превью (бета)',True),('showIcons','Show character icons' if EN else 'Показывать иконки персонажей',True),('shield',tr_msg('Блокировать рекламные домены'),True),('inspectMods',tr_msg('Проверять новые моды WuWa без изменений'),True),('checkOnOpen',tr_msg('Проверять обновления при запуске'),True),('autoInstall',tr_msg('Устанавливать обновления без запроса'),False)]:
+  for k,txt,default in [('colorPreview',tr_msg('Цветные превью (бета)'),True),('showIcons',tr_msg('Показывать иконки персонажей'),True),('shield',tr_msg('Блокировать рекламные домены'),True),('inspectMods',tr_msg('Проверять новые моды WuWa без изменений'),True),('checkOnOpen',tr_msg('Проверять обновления при запуске'),True),('autoInstall',tr_msg('Устанавливать обновления без запроса'),False)]:
    c=Tick(txt);c.setCursor(Qt.PointingHandCursor);c.setChecked(self.prefs.get(k,default));checks[k]=c;l.addWidget(c)
   checks['autoInstall'].toggled.connect(lambda on:checks['checkOnOpen'].setChecked(True) if on else None)
   checks['checkOnOpen'].toggled.connect(lambda on:checks['autoInstall'].setChecked(False) if not on else None)
@@ -378,12 +386,12 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   r.addLayout(versions,1)
   if hub_update.installed():label(versions,'Lethargia '+hub_update.installed(),'dim')
   label(versions,'XXMI '+xxmi+'     WWMI '+wwmi+'     Aurora '+releases.display('Aurora')+tr_msg('     Фиксер ')+releases.display(releases.FIX),'dim',True)
-  check_text='Check for updates' if EN else 'Проверить обновления'
+  check_text=tr_msg('Проверить обновления')
   def check_updates():
    if self.checking or self.updating:
     return alarm(d,tr_msg('Дождись завершения проверки'))
    check.setEnabled(False)
-   check.setText('Checking…' if EN else 'Проверка…')
+   check.setText(tr_msg('Проверка…'))
    self.scan_releases(True,d)
    self.scanjob.finished.connect(check_finished)
   def check_finished():
@@ -392,7 +400,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   check=btn(r,check_text,check_updates)
   check.setMinimumWidth(check.sizeHint().width())
   r.setAlignment(check,Qt.AlignBottom)
-  r=row(l);btn(r,'Removed mods' if EN else 'Удалённые моды',lambda:recovery.restore_ui(self,d));btn(r,tr_msg('Резервные копии'),lambda:recovery.options(self,d));btn(r,tr_msg('Отмена'),d.reject);btn(r,tr_msg('Сохранить'),d.accept,'go')
+  r=row(l);btn(r,tr_msg('Удалённые моды'),lambda:recovery.restore_ui(self,d));btn(r,tr_msg('Резервные копии'),lambda:recovery.options(self,d));btn(r,tr_msg('Отмена'),d.reject);btn(r,tr_msg('Сохранить'),d.accept,'go')
   if not d.exec():return
   try:
    if self.updating or getattr(self,'jobs',{}) or self.worker and self.worker.isRunning():raise ValueError(tr_msg('Дождись установки'))
@@ -405,11 +413,11 @@ class Main(Chrome,ReleaseUI,QMainWindow):
     if os.path.lexists(SPLINK) and root!=SPLINK.resolve():raise ValueError(tr_msg('AuroraMods подключена к ')+str(SPLINK.resolve())+tr_msg('. Для смены привязки потребуются права администратора.'))
    other=WU if self.game else SP
    if root.is_relative_to(other) or other.is_relative_to(root) or BASE.is_relative_to(root) or root.is_relative_to(BASE/'Engines') or root.is_relative_to(BASE/'backups'):
-    raise ValueError('Choose a separate mod library.' if EN else 'Выбери отдельную папку библиотеки.')
+    raise ValueError(tr_msg('Выбери отдельную папку библиотеки.'))
    for p in (root,other):
     if dl.is_relative_to(p) or p.is_relative_to(dl):raise ValueError(tr_msg('Загрузки нужно хранить отдельно от модов'))
    if not self.game and root!=WU and loader_root(0)!=XX:
-    raise ValueError('Use the Mods folder configured in XXMI.' if EN else 'Используй папку Mods из настроек XXMI.')
+    raise ValueError(tr_msg('Используй папку Mods из настроек XXMI.'))
    if not self.game and root!=WU and (XX/'WWMI').is_dir():
     link=XX/'WWMI/Mods'
     if not link.is_junction() or link.resolve()!=WU:raise ValueError(tr_msg('Проверь связь XXMI с библиотекой'))
@@ -420,7 +428,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
     link.rename(old)
     try:tmp.rename(link)
     except Exception:old.rename(link);raise
-   lang='en' if language.currentIndex() else 'ru'
+   lang=language.currentData()
    changed=lang!=self.prefs.get('language','en')
    self.prefs['language']=lang
    self.prefs.update({k:c.isChecked() for k,c in checks.items()});self.prefs['downloads']=str(dl);self.prefs[['wu','sp'][self.game]]=str(root)
@@ -506,11 +514,11 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.worker.result.connect(self.installed);self.worker.finished.connect(self.next_import)
   self.worker.start();self.hint.setText(tr_msg('Распаковка…'))
  def installed(self,result):
-  self.hint.setText('TEST' if SANDBOX else '' if self.registered else tr_msg('Клавиши заняты'))
+  self.hint.setText(tr_msg('TEST') if SANDBOX else '' if self.registered else tr_msg('Клавиши заняты'))
   if isinstance(result,Exception):return alarm(self,result)
   result,cards,values,warning=result
   if warning:
-   alarm(self,ui_pair('Mod installed. Download cleanup failed.','Мод установлен. Не удалось очистить загрузку.')+'\n'+warning)
+   alarm(self,tr_msg('Мод установлен. Не удалось очистить загрузку.')+'\n'+warning)
   if cards:
    for card in cards:self.prefs.setdefault('modSources',{})[mod_sources.source_key(card)]=values.copy()
    dump(PREF,self.prefs)
@@ -531,12 +539,12 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   return hasattr(self,'checkmod') and self.checkmod.isRunning()
  def listfiles(self):
   clear(self.dl);l=self.dl;r=row(l);label(r,tr_msg('Загрузки'),'title',False,1)
-  iconbtn(r,'settings',ui_pair('Download settings','Настройки загрузок'),lambda:downloads.options(self,DOWNLOADS))
+  iconbtn(r,'settings',tr_msg('Настройки загрузок'),lambda:downloads.options(self,DOWNLOADS))
   btn(r,tr_msg('Открыть папку'),partial(shell,DOWNLOADS));btn(r,tr_msg('Из файла'),self.add)
 
   a=area(l)
   for f,info in downloads.files(DOWNLOADS):
-   hl=row(a);label(hl,f.name,'strong',True,1);label(hl,f'{info.st_size/1e6:.1f} MB','dim');btn(hl,tr_msg('Установить'),partial(self.importfile,f))
+   hl=row(a);label(hl,f.name,'strong',True,1);label(hl,tr_msg('{size:.1f} MB', size=info.st_size/1e6),'dim');btn(hl,tr_msg('Установить'),partial(self.importfile,f))
   if not a.count():label(a,tr_msg('Здесь появятся скачанные архивы'),'dim')
   a.addStretch()
  def catalog(self,i):
@@ -580,7 +588,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   page=req.page()
   origin=page.url().toString(QUrl.FullyEncoded) if page else ''
   self.jobs[req.id()]=(req,self.game,target,origin)
-  req.receivedBytesChanged.connect(lambda:self.hint.setText(f'Downloaded {req.receivedBytes()/1e6:.0f} MB' if EN else f'Загружено {req.receivedBytes()/1e6:.0f} МБ'))
+  req.receivedBytesChanged.connect(lambda:self.hint.setText(tr_msg('Загружено {size:.0f} МБ', size=req.receivedBytes() / 1000000.0)))
   req.isFinishedChanged.connect(lambda:self.finished(req,name));req.accept()
  def finished(self,req,name):
   if not req.isFinished():return
@@ -588,7 +596,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if req.state()==QWebEngineDownloadRequest.DownloadState.DownloadCompleted:
    if game!=self.game:self.change(game)
    self.unpackmod(DOWNLOADS/name,*target,game,origin)
-  else:alarm(self,tr_msg('Загрузка прервана: ')+req.interruptReasonString())
+  else:alarm(self,tr_msg('Загрузка прервана: {reason}', reason=req.interruptReasonString()))
  def enableTray(self):
   if not QSystemTrayIcon.isSystemTrayAvailable():return
   self.tray=QSystemTrayIcon(self.windowIcon(),self);self.tray.setToolTip('Lethargia')

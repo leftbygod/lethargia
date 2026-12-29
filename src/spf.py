@@ -1,7 +1,7 @@
 """Read-only display of SPF v1 declarations. No commands or expressions are evaluated."""
 import re
 
-from language import EN
+from language import LANGUAGE, tr_msg
 
 
 def manifest(path):
@@ -68,8 +68,7 @@ def read(path, global_config=False):
 
 
 def localized(fields, key, fallback=''):
-    lang = 'en' if EN else 'ru'
-    value = fields.get(key + '.' + lang) or fields.get(key) or fields.get(key + '.en') or fallback
+    value = fields.get(key + '.' + LANGUAGE) or fields.get(key) or fields.get(key + '.en') or fallback
     return ''.join(c for c in value if c.isprintable())[:100]
 
 
@@ -144,15 +143,15 @@ def hotkey(value, modifier=''):
 
 def global_keys(path):
     settings = read(path, global_config=True).get('hotkeys', {})
-    for field, english, russian in (
-        ('toggle_panel', 'SPF panel', 'Панель SPF'),
-        ('force_asi_panel', 'SPF overlay', 'Оверлей SPF'),
-        ('reload_controls', 'Reload settings', 'Обновить настройки'),
-        ('toggle_global_pause', 'Pause all mods', 'Приостановить все моды'),
+    for field, caption in (
+        ('toggle_panel', 'Панель SPF'),
+        ('force_asi_panel', 'Оверлей SPF'),
+        ('reload_controls', 'Обновить настройки'),
+        ('toggle_global_pause', 'Приостановить все моды'),
     ):
         key = hotkey(settings.get(field, ''))
         if key:
-            yield 0 if field == 'toggle_panel' else 2, key, english if EN else russian, path.name, 'SPF · [Hotkeys]'
+            yield 0 if field == 'toggle_panel' else 2, key, tr_msg(caption), path.name, 'SPF · [Hotkeys]'
 
 
 def controls(path):
@@ -182,7 +181,7 @@ def controls(path):
         elif kind in ('key', 'event'):
             variable = next((k for k in fields if k.startswith('$')), '')
             action = fields.get('action', '').lower().removeprefix('action')
-            if not fields.get('label') and not fields.get('label.en') and not fields.get('label.ru'):
+            if not any(fields.get(k) for k in ('label', 'label.en', 'label.ru', 'label.' + LANGUAGE)):
                 label = labels.get(variable) or labels.get(action) or label
             details.append(fields.get('trigger', fields.get('type', 'press')))
             if variable and re.fullmatch(r'[\d., +\-]{1,128}', fields[variable]):
@@ -199,7 +198,7 @@ def controls(path):
             if not public and (kind != 'morph' or 'value' in fields or 'label' not in fields):
                 continue
             if 'value' in fields:
-                details.append('Read only' if EN else 'Только чтение')
+                details.append(tr_msg('Только чтение'))
             key = ''
             low, high = fields.get('ui.min', fields.get('min')), fields.get('ui.max', fields.get('max'))
             if low is not None and high is not None:
@@ -209,10 +208,10 @@ def controls(path):
         if not key and kind in ('event', 'key', 'rule'):
             continue
         if 'default' in fields:
-            details.append(('Default ' if EN else 'По умолчанию ') + fields['default'][:32])
+            details.append(tr_msg('По умолчанию ') + fields['default'][:32])
         if kind in ('parameter', 'morph') and 'default' in fields:
-            label += ' · ' + ('Default ' if EN else 'По умолчанию ') + fields['default'][:16]
+            label += ' · ' + tr_msg('По умолчанию ') + fields['default'][:16]
         if not label:
-            label = 'Mod control' if EN else 'Управление модом'
+            label = tr_msg('Управление модом')
         rank = 0 if kind == 'uiwidget' else 2 if key else 3
-        yield rank, key or ('Panel' if EN else 'Панель'), label[:240], path.name, '\n'.join(details)[:1024]
+        yield rank, key or tr_msg('Панель'), label[:240], path.name, '\n'.join(details)[:1024]

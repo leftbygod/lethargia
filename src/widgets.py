@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from library import *
 from PySide6.QtCore import *
 from PySide6.QtGui import *
@@ -201,7 +201,7 @@ class DialogCaption(QWidget):
   from flatui import WindowButton
   self.caption=QLabel(self);self.caption.setAttribute(Qt.WA_TransparentForMouseEvents)
   self.caption.setStyleSheet('font-weight:600;color:#dedfe3;')
-  self.x=WindowButton(self,2,owner.reject,'Close' if EN else 'Закрыть')
+  self.x=WindowButton(self,2,owner.reject,tr_msg('Закрыть'))
   self.x.setAutoDefault(False);self.x.setFocusPolicy(Qt.NoFocus)
   self.logo=QPixmap(str(BASE/'flat/portrait.png'))
   owner.windowTitleChanged.connect(self.update_text)
@@ -246,7 +246,7 @@ class QInputDialog:
   else:
    from flatui import CenterCombo
    field=CenterCombo();field.addItems(items);field.setCurrentIndex(index);get=field.currentText
-  l.addWidget(field);line=row(l);line.addStretch();btn(line,tr_msg('Отмена'),d.reject);btn(line,'OK',d.accept,'go').setDefault(True)
+  l.addWidget(field);line=row(l);line.addStretch();btn(line,tr_msg('Отмена'),d.reject);btn(line,tr_msg('OK'),d.accept,'go').setDefault(True)
   field.setFocus();ok=d.exec()==QDialog.Accepted;value=get();d.deleteLater();return value,ok
  @staticmethod
  def getText(parent,title,prompt):return QInputDialog.ask(parent,title,prompt)
@@ -265,7 +265,7 @@ class QMessageBox:
   r=row(l);r.addStretch()
   if question:
    back=btn(r,tr_msg('Отмена'),dlg.reject);back.setDefault(True);back.setFocus()
-  approve=btn(r,tr_msg('Да') if question else 'OK',dlg.accept,'go');approve.setMinimumWidth(84);approve.setAutoDefault(not question)
+  approve=btn(r,tr_msg('Да') if question else tr_msg('OK'),dlg.accept,'go');approve.setMinimumWidth(84);approve.setAutoDefault(not question)
   return QMessageBox.Yes if dlg.exec() else QMessageBox.No
  @staticmethod
  def question(w,title,text,*args):return QMessageBox.popup(w,title,text,True)
@@ -288,7 +288,6 @@ def notify_saved(owner,text):
  timer=QTimer(bubble);timer.setSingleShot(True);timer.timeout.connect(bubble.hide);timer.start(3200)
  if old:old.deleteLater()
 
-def ui_pair(en,ru):return en if EN else ru
 def capture_key(e):
  vk=e.nativeVirtualKey()
  if e.modifiers()&Qt.MetaModifier:return ''
@@ -305,11 +304,11 @@ def capture_key(e):
 class CaptureDialog(QDialog):
  def __init__(self,parent,p,hot,text,source):
   super().__init__(parent);self.setFixedWidth(440);self.value=''
-  self.setWindowTitle(ui_pair('Change hotkey','Изменить клавишу'))
+  self.setWindowTitle(tr_msg('Изменить клавишу'))
   l=stack(self,18,12);label(l,text,'h2',True)
   label(l,f'{source.rel}   /   {source.line+1}','dim',True)
-  label(l,ui_pair('Current binding','Сейчас')+'   '+hot,'strong')
-  self.field=label(l,ui_pair('Press a key or shortcut','Нажми клавишу или сочетание'),'mint',True)
+  label(l,tr_msg('Сейчас')+'   '+hot,'strong')
+  self.field=label(l,tr_msg('Нажми клавишу или сочетание'),'mint',True)
   self.field.setAlignment(Qt.AlignCenter);self.field.setMinimumHeight(52)
   self.field.setStyleSheet('background:#20252b;border:1px solid #465260;border-radius:6px;padding:8px;')
   self.other={k[1]:k[2] for k in info(p)[1] if (k[4].rel,k[4].line)!=(source.rel,source.line)}
@@ -324,9 +323,9 @@ class CaptureDialog(QDialog):
   if e.key()==Qt.Key_Escape:self.reject();return True
   if e.key() in (Qt.Key_Control,Qt.Key_Alt,Qt.Key_Shift,Qt.Key_Meta):return True
   self.value=capture_key(e);display=pretty_key(self.value)
-  self.field.setText(display or ui_pair('Unsupported key','Клавиша не поддерживается'))
+  self.field.setText(display or tr_msg('Клавиша не поддерживается'))
   conflict=self.other.get(display)
-  self.note.setText((ui_pair('Also assigned to ','Также назначено на ')+conflict) if conflict else '')
+  self.note.setText((tr_msg('Также назначено на {name}', name=conflict)) if conflict else '')
   self.save.setEnabled(bool(self.value and display!=self.hot))
   return True
 
@@ -340,24 +339,24 @@ def edit_key(owner,parent,p,hot,text,source):
   panel=p/'LethargiaPanel'
   old=menu_maker.cycles(p) if panel.is_dir() else []
   replace_binding(p,source,dlg.value)
-  note=ui_pair('Saved. Press F10 in WuWa.','Сохранено. В WuWa нажми F10.')
+  note=tr_msg('Сохранено. В WuWa нажми F10.')
   if old:
    try:
-    if not menu_maker.refresh_labels(p,old):note=ui_pair('Saved. Recreate the menu to refresh labels.','Сохранено. Пересоздай меню для обновления подписей.')
-   except Exception:note=ui_pair('Saved. Check menu labels.','Сохранено. Проверь подписи меню.')
+    if not menu_maker.refresh_labels(p,old):note=tr_msg('Сохранено. Пересоздай меню для обновления подписей.')
+   except Exception:note=tr_msg('Сохранено. Проверь подписи меню.')
   owner.refresh(p);owner.status.setText(note);notify_saved(parent,note)
  except Exception as e:alarm(parent,e)
 
 def key_widget(layout,owner,parent,p,key,text,file,src,compact=False):
  if isinstance(src,BindingSource):
   b=btn(layout,key,lambda:edit_key(owner,parent,p,key,text,src),'quiet')
-  b.setToolTip(ui_pair('Change hotkey','Изменить клавишу')+'\n'+file+'  /  '+str(src.line+1)+'\n'+src)
+  b.setToolTip(tr_msg('Изменить клавишу')+'\n'+file+'  /  '+str(src.line+1)+'\n'+src)
   b.setAccessibleName(text+' '+key)
  else:
   b=label(layout,key,'key' if compact else 'strong',True)
   b.setTextInteractionFlags(Qt.TextSelectableByMouse)
-  tip=ui_pair('Bind in game with Alt + Map Button.','Назначь в игре через Alt и Map Button.') if key=='Map Button' else ui_pair('Read only. Defined by the mod.','Только просмотр. Задано автором мода.')
-  if src.startswith('SPF ·'):tip=ui_pair('SPF declaration. Read only.','Настройка SPF. Только просмотр.')
+  tip=tr_msg('Назначь в игре через Alt и Map Button.') if key=='Map Button' else tr_msg('Только просмотр. Задано автором мода.')
+  if src.startswith('SPF ·'):tip=tr_msg('Настройка SPF. Только просмотр.')
   b.setToolTip(tip+'\n'+file+'\n'+src)
  if compact:b.setMaximumWidth(169)
  return b

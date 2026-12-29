@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import LOADER_LANGUAGE, tr_msg
 from flatui import *
 import releases,library,_winapi,recovery
 def readcfg(p):
@@ -119,7 +119,7 @@ def bind_silver(game,library_path):
  link=game/'SilverPalace/Content/Paks/AuroraMods'
  if not link.parent.is_dir():raise ValueError(str(link.parent))
  if os.path.lexists(link):
-  if link.resolve()!=library_path:raise ValueError('Existing AuroraMods: '+str(link.resolve()))
+  if link.resolve()!=library_path:raise ValueError(tr_msg('Существующая папка AuroraMods: ')+str(link.resolve()))
   return
  library_path.mkdir(exist_ok=True,parents=True)
  try:_winapi.CreateJunction(str(library_path),str(link))
@@ -136,7 +136,6 @@ def bind_silver(game,library_path):
    if link.is_junction():break
    time.sleep(.2)
  if link.resolve()!=library_path:raise ValueError(str(link))
-def phrase(ru,en):return en if EN else ru
 
 def game_dir(raw,silver):
  raw=raw.strip().strip('"')
@@ -147,7 +146,7 @@ def game_dir(raw,silver):
   marker='SilverPalaceClient.exe' if silver else 'Client/Binaries/Win64/Client-Win64-Shipping.exe'
   for path in (folder,folder/child):
    if (path/marker).is_file():return str(path.resolve())
- raise ValueError(phrase('Не найдена игра ','Game not found, ')+GAME[int(silver)]+phrase('. Выбери папку игры или очисти поле.','. Select the game folder or clear the field.'))
+ raise ValueError(tr_msg('Не найдена игра {game}. Выбери папку игры или очисти поле.', game=GAME[int(silver)]))
 
 def game_launcher(raw,i):
  if not raw.strip():return None
@@ -162,7 +161,7 @@ def connected_library(current,linked):
      or linked.is_relative_to(BASE/'backups') or linked.is_relative_to(BASE/'Engines')):
   raise ValueError(str(linked))
  if current!=linked and current.is_dir() and any(current.iterdir()):
-  raise ValueError(phrase('Уже есть моды в другой библиотеке. Проверь папки.','Your current library already contains mods. Check both folders.')+'\n'+str(current)+'\n'+str(linked))
+  raise ValueError(tr_msg('Уже есть моды в другой библиотеке. Проверь папки.')+'\n'+str(current)+'\n'+str(linked))
  return linked
 
 def configure(options,progress=None):
@@ -173,7 +172,7 @@ def configure(options,progress=None):
  names=[releases.FIX] if options['fix'] else []
  roots=[XX,AUR.parent]
  libraries=[WU,SP]
- if not (wu or sp or any(enabled) or names):raise ValueError(phrase('Укажи игру или выбери компонент','Choose a game or component'))
+ if not (wu or sp or any(enabled) or names):raise ValueError(tr_msg('Укажи игру или выбери компонент'))
  releases.ready()
  for i,name in enumerate(('XXMI','Aurora')):
   if not enabled[i]:continue
@@ -181,14 +180,14 @@ def configure(options,progress=None):
   if raw:
    root=find_loader(i,raw)
    if not root or (root!=roots[i] and root.is_relative_to(BASE/'Engines')):
-    raise ValueError(phrase('Не найден загрузчик ','Loader not found, ')+name+'\n'+raw)
+    raise ValueError(tr_msg('Не найден загрузчик {name}\n{path}', name=name, path=raw))
    roots[i]=root
   else:names.append(name)
   result[LOADER_KEYS[i]]=str(roots[i]) if roots[i]!=(AUR.parent if i else XX) else ''
   if not i and raw:
    try:folder=wwmi_dir(roots[i])
    except (OSError,KeyError,ValueError,TypeError,AttributeError):
-    raise ValueError(phrase('Установи WWMI в XXMI и сохрани настройки загрузчика.','Install WWMI in XXMI and save the loader settings.'))
+    raise ValueError(tr_msg('Установи WWMI в XXMI и сохрани настройки загрузчика.'))
    if roots[0]==XX and (folder/'Mods').resolve()!=WU:raise ValueError(tr_msg('Проверь связь XXMI с библиотекой'))
    libraries[0]=connected_library(WU,(folder/'Mods').resolve())
    if libraries[0]!=WU:result['wu']=str(libraries[0])
@@ -198,7 +197,7 @@ def configure(options,progress=None):
    libraries[1]=connected_library(SP,link.resolve())
    if libraries[1]!=SP:result['sp']=str(libraries[1])
  if libraries[0].is_relative_to(libraries[1]) or libraries[1].is_relative_to(libraries[0]):
-  raise ValueError(phrase('Выбери отдельные библиотеки для игр.','Choose separate libraries for the games.'))
+  raise ValueError(tr_msg('Выбери отдельные библиотеки для игр.'))
  missing=[n for n in names if releases.local(n)=='0.0']
  if missing:releases.install_missing(missing,progress)
  releases.ready()
@@ -206,7 +205,7 @@ def configure(options,progress=None):
   xc=roots[0]/XX_CONFIG
   cfg=readcfg(xc);imp=cfg['Importers']['WWMI']['Importer']
   folder=wwmi_dir(roots[0],cfg)
-  if (folder/'Mods').resolve()!=libraries[0]:raise ValueError('Check WWMI/Mods')
+  if (folder/'Mods').resolve()!=libraries[0]:raise ValueError(tr_msg('Проверь WWMI/Mods'))
   root=P(wu)
   steam=imp.get('game_launch','STEAM' if 'steamapps' in wu.lower() else 'DIRECT')=='STEAM'
   game_folder=root.parent if steam and root.name.lower()=='wuthering waves game' else root
@@ -221,7 +220,7 @@ def configure(options,progress=None):
   bind_silver(P(sp),libraries[1])
   if cfg.get('selected_game')!='sp' or cfg.get('app_location')!=str(roots[1]/'Aurora.exe') or old.get('game_path')!=sp:
    backup(CFG)
-   cfg.update(selected_game='sp',app_location=str(roots[1]/'Aurora.exe'),language=cfg.get('language') or ('en' if EN else 'ru'))
+   cfg.update(selected_game='sp',app_location=str(roots[1]/'Aurora.exe'),language=cfg.get('language') or LOADER_LANGUAGE)
    cfg.setdefault('games',{}).setdefault('sp',{}).update(game_path=sp,launcher_path=launcher)
    CFG.parent.mkdir(parents=True,exist_ok=True);dump(CFG,cfg)
  return result
@@ -233,12 +232,12 @@ class Setup(QDialog):
   self.setWindowTitle('Lethargia');self.setMinimumWidth(600);self.resize(680,596)
   self.setStyleSheet('QStackedWidget{border:0} QCheckBox{min-height:24px} QSpinBox{background:#20242c;border:1px solid #434955;border-radius:5px;padding:4px} #picked{color:#a7dfca} #plain{color:#a7b3c5} #step{font-size:19px;padding:0px}')
   l=stack(self,22,12)
-  title=row(l);self.heading=label(title,phrase('Установка компонентов','Install components'),'h2',False,1)
-  if SANDBOX:label(title,phrase('Тестовый профиль','Test profile'),'dim')
+  title=row(l);self.heading=label(title,tr_msg('Установка компонентов'),'h2',False,1)
+  if SANDBOX:label(title,tr_msg('Тестовый профиль'),'dim')
   self.wrap=QWidget();l.addWidget(self.wrap,1);form=stack(self.wrap,0,9)
   line=row(form)
-  label(line,phrase('Укажи папки игр. Чтобы использовать готовый загрузчик, выбери его папку.','Choose your game folders. To reuse a loader, select its folder.'),'dim',True,1)
-  btn(line,phrase('Автопоиск','Auto-detect'),self.autodetect)
+  label(line,tr_msg('Укажи папки игр. Чтобы использовать готовый загрузчик, выбери его папку.'),'dim',True,1)
+  btn(line,tr_msg('Автопоиск'),self.autodetect)
   def tick(parent,title,on):
    b=Tick(title);b.ensurePolished();b.setMinimumWidth(b.sizeHint().width());b.setChecked(on);parent.addWidget(b);return b
   roots=[detect_loader(i,w.prefs) for i in range(2)]
@@ -246,31 +245,31 @@ class Setup(QDialog):
   self.choices=[];self.fields=[];self.loaders=[];self.launchers=[];self.game_launchers=[];self.removers=[]
   for i,name in enumerate(('XXMI','Aurora')):
    line=row(form)
-   choice=tick(line,name+phrase(' (для ',' (for ')+GAME[i]+')',bool(roots[i] or (games[i] and not w.prefs.get('setupDone'))))
+   choice=tick(line,tr_msg('{name} (для {game})', name=name, game=GAME[i]),bool(roots[i] or (games[i] and not w.prefs.get('setupDone'))))
    self.choices.append(choice);line.addStretch()
-   self.launchers.append(btn(line,phrase('Открыть','Open')+' '+name,partial(self.open_loader,i),'quiet'))
+   self.launchers.append(btn(line,tr_msg('Открыть {name}', name=name),partial(self.open_loader,i),'quiet'))
    self.remove_button(line,i,(XX/'Resources/Bin/XXMI Launcher.exe' if not i else AUR).is_file())
    for loader in (False,True):
     r=row(form)
-    caption=phrase('Загрузчик','Loader') if loader else phrase('Папка игры','Game folder')
+    caption=tr_msg('Загрузчик') if loader else tr_msg('Папка игры')
     label(r,caption,'dim').setFixedWidth(99)
     value=str(roots[i] or '') if loader else games[i]
     e=QLineEdit(value);e.setClearButtonEnabled(True)
-    e.setPlaceholderText(phrase('Установить в Lethargia','Install in Lethargia') if loader else phrase('Можно добавить позже','Optional, can be added later'))
+    e.setPlaceholderText(tr_msg('Установить в Lethargia') if loader else tr_msg('Можно добавить позже'))
     e.setCursorPosition(0);e.setToolTip(value);e.textChanged.connect(e.setToolTip);r.addWidget(e,1)
     if loader:e.textEdited.connect(lambda text,b=choice:b.setChecked(True))
     if not loader:
-     button=btn(r,phrase('Лаунчер','Launcher'),partial(self.open_game_launcher,i),'quiet')
+     button=btn(r,tr_msg('Лаунчер'),partial(self.open_game_launcher,i),'quiet')
      self.game_launchers.append(button)
     btn(r,tr_msg('Выбрать'),partial(self.pick,i,loader,e))
     (self.loaders if loader else self.fields).append(e)
    form.addSpacing(5)
   line=row(form);hasfix=(releases.FIXDIR/'manifest.json').is_file()
-  self.fix=tick(line,phrase('WuWa Mod Fixer (для исправления модов WuWa)','WuWa Mod Fixer (for WuWa mod repairs)'),bool(hasfix or (games[0] and not roots[0] and not w.prefs.get('setupDone'))));line.addStretch()
+  self.fix=tick(line,tr_msg('WuWa Mod Fixer (для исправления модов WuWa)'),bool(hasfix or (games[0] and not roots[0] and not w.prefs.get('setupDone'))));line.addStretch()
   self.remove_button(line,2,hasfix)
   form.addStretch()
-  if SANDBOX:label(form,phrase('Тестовая установка не запускает игры и не меняет их папки.','Test mode does not start games or modify game folders.'),'dim',True)
-  if not SANDBOX:label(form,phrase('Хаб подключит существующие библиотеки WWMI и AuroraMods. Если для Silver Palace нет ссылки AuroraMods, хаб создаст её.','Lethargia uses existing WWMI and AuroraMods libraries and creates the AuroraMods link for Silver Palace if needed.'),'dim',True)
+  if SANDBOX:label(form,tr_msg('Тестовая установка не запускает игры и не меняет их папки.'),'dim',True)
+  if not SANDBOX:label(form,tr_msg('Хаб подключит существующие библиотеки WWMI и AuroraMods. Если для Silver Palace нет ссылки AuroraMods, хаб создаст её.'),'dim',True)
   self.summary=label(l,'','dim',True);self.summary.setTextFormat(Qt.PlainText)
   line=row(l);line.addStretch()
   self.cancel=btn(line,tr_msg('Отмена'),self.reject);self.ok=btn(line,tr_msg('Установить и сохранить'),self.apply,'go')
@@ -283,12 +282,12 @@ class Setup(QDialog):
   for e in self.fields+self.loaders:e.textChanged.connect(self.update_summary)
   self.update_summary()
  def pick(self,i,loader,field):
-  title=phrase('Папка загрузчика','Loader folder') if loader else phrase('Папка игры','Game folder')
+  title=tr_msg('Папка загрузчика') if loader else tr_msg('Папка игры')
   raw=QFileDialog.getExistingDirectory(self,title,field.text())
   if not raw:return
   try:
    path=find_loader(i,raw) if loader else game_dir(raw,i)
-   if not path:raise ValueError(phrase('Загрузчик не найден','Loader not found'))
+   if not path:raise ValueError(tr_msg('Загрузчик не найден'))
    field.setText(str(path));field.setCursorPosition(0)
    if loader:
     self.choices[i].setChecked(True)
@@ -309,19 +308,19 @@ class Setup(QDialog):
  def open_game_launcher(self,i):
   try:
    exe=game_launcher(self.fields[i].text(),i)
-   if not exe:raise ValueError(phrase('Лаунчер игры не найден','Game launcher not found'))
+   if not exe:raise ValueError(tr_msg('Лаунчер игры не найден'))
    library.open_app(exe,[],exe.parent)
   except Exception as exc:alarm(self,exc)
  def open_loader(self,i):
   try:
    root=find_loader(i,self.loaders[i].text())
-   if not root:raise ValueError(phrase('Загрузчик не найден','Loader not found'))
+   if not root:raise ValueError(tr_msg('Загрузчик не найден'))
    library.open_loader(i,root)
   except Exception as exc:alarm(self,exc)
  def remove_button(self,line,i,installed):
   if not installed:return
-  status=label(line,phrase('Установлено','Installed'),'picked')
-  button=btn(line,phrase('Удалить','Uninstall'),lambda:self.remove_component(i,status,button),'quiet')
+  status=label(line,tr_msg('Установлено'),'picked')
+  button=btn(line,tr_msg('component.uninstall'),lambda:self.remove_component(i,status,button),'quiet')
   if i<2:self.removers.append((i,status,button))
  def remove_component(self,i,status,button):
   name=['XXMI','Aurora',releases.FIX][i]
@@ -335,7 +334,7 @@ class Setup(QDialog):
     self.removers.remove((i,status,button));self.loaders[i].clear()
    status.hide();button.hide();[*self.choices,self.fix][i].setChecked(False)
    self.update_summary();self.host.sync_play()
-   notify_saved(self,phrase('Удалено, ','Uninstalled, ')+name)
+   notify_saved(self,tr_msg('Удалено, {name}', name=name))
   except Exception as e:alarm(self,e)
  def update_summary(self,*args):
   roots=[find_loader(i,e.text()) for i,e in enumerate(self.loaders)]
@@ -355,19 +354,19 @@ class Setup(QDialog):
   missing=[name for i,name in enumerate(('XXMI + WWMI','Aurora')) if self.choices[i].isChecked() and not self.loaders[i].text().strip()]
   if self.fix.isChecked() and not (releases.FIXDIR/'manifest.json').is_file():missing.append('WuWa Mod Fixer')
   self.ok.setText(tr_msg('Установить и сохранить') if missing else tr_msg('Сохранить'))
-  if not valid:text=phrase('Проверь папку загрузчика.','Check the loader folder.')
-  elif missing:text=phrase('Будут установлены  —  ','Will install  —  ')+', '.join(missing)
-  elif names:text=phrase('Выбрано','Selected components')+'  —  '+', '.join(names)
-  else:text=phrase('Для запуска без загрузчиков отметь «Без модов».','Select “Without mods” to play without loaders.')
+  if not valid:text=tr_msg('Проверь папку загрузчика.')
+  elif missing:text=tr_msg('Будут установлены  —  {names}', names=', '.join(missing))
+  elif names:text=tr_msg('Выбрано  —  {names}', names=', '.join(names))
+  else:text=tr_msg('Для запуска без загрузчиков отметь «Без модов».')
   self.summary.setText(text)
  def show_progress(self,name,done,total):
   if self.job is not None:
-   self.summary.setText(phrase('Загрузка ','Downloading ')+name+f'    {done/1048576:.1f} / {total/1048576:.1f} MB')
+   self.summary.setText(tr_msg('Загрузка {name}    {done:.1f} / {total:.1f} MB', name=name, done=done/1048576, total=total/1048576))
  def reject(self):
   if self.job is None:super().reject()
  def apply(self):
   options=self.collect()
-  self.ok.setEnabled(False);self.cancel.setEnabled(False);self.wrap.setEnabled(False);self.summary.setText(tr_msg('Установка компонентов…') if self.ok.text()!=tr_msg('Сохранить') else phrase('Сохранение…','Saving…'))
+  self.ok.setEnabled(False);self.cancel.setEnabled(False);self.wrap.setEnabled(False);self.summary.setText(tr_msg('Установка компонентов…') if self.ok.text()!=tr_msg('Сохранить') else tr_msg('Сохранение…'))
   self.job=WorkLocal(lambda:configure(options,self.transfer.emit));self.job.done.connect(self.finish);self.job.start()
  def finish(self,res):
   self.job.wait();self.job=None
@@ -389,29 +388,29 @@ class LauncherSettings(QDialog):
   self.setStyleSheet('QCheckBox{min-height:26px} QSpinBox{background:#20242c;border:1px solid #434955;border-radius:5px;padding:4px} #step{font-size:19px;padding:0px}')
   extra=stack(self,22,14)
   name='Aurora' if game else 'XXMI'
-  label(extra,phrase('Настройки ','Settings for ')+name,'h2')
+  label(extra,tr_msg('Настройки {name}', name=name),'h2')
   root=loader_root(game)
   if not (root/LOADER_EXES[game]).is_file():
-   label(extra,phrase('Сначала установи загрузчик в разделе «Установка».','Install the loader first under Installation.'),'dim',True)
-   btn(extra,'OK',self.reject);return
+   label(extra,tr_msg('Сначала установи загрузчик в разделе «Установка».'),'dim',True)
+   btn(extra,tr_msg('OK'),self.reject);return
   def tick(l,title,on):
    b=Tick(title);b.setChecked(on);l.addWidget(b);return b
   path=CFG if game else root/XX_CONFIG
   x=readcfg(path)
   if not game:
    imp=x['Importers']['WWMI']['Importer']
-   steam=tick(extra,phrase('Запускать через Steam','Launch via Steam'),imp.get('game_launch')=='STEAM')
+   steam=tick(extra,tr_msg('Запускать через Steam'),imp.get('game_launch')=='STEAM')
    native=tick(extra,tr_msg('Обновлять компоненты WWMI через XXMI'),x.get('Launcher',{}).get('auto_update',True))
    fps=tick(extra,tr_msg('Снять ограничение FPS'),imp.get('unlock_fps',False))
    line=row(extra);label(line,tr_msg('Ожидание запуска, сек.'),'dim',False,1)
    timeout=QSpinBox();timeout.setRange(10,600);timeout.setValue(imp.get('process_timeout',60));timeout.setButtonSymbols(QAbstractSpinBox.NoButtons);timeout.setAlignment(Qt.AlignCenter);timeout.setFixedSize(72,34)
    minus=btn(line,'−',timeout.stepDown,'step');line.addWidget(timeout);plus=btn(line,'+',timeout.stepUp,'step')
-   for b,text in [(minus,phrase('Уменьшить','Decrease')),(plus,phrase('Увеличить','Increase'))]:
+   for b,text in [(minus,tr_msg('Уменьшить')),(plus,tr_msg('Увеличить'))]:
     b.setFixedSize(34,34);b.setAutoRepeat(True);b.setAccessibleName(text);b.setToolTip(text)
   else:
    aur=x
-   line=row(extra);label(line,tr_msg('Язык Aurora'),'dim',False,1);lang=CenterCombo();lang.addItems(list(dict.fromkeys([aur.get('language') or ('en' if EN else 'ru'),'en','ru'])));lang.setMinimumWidth(90);line.addWidget(lang)
-  status=label(extra,phrase('Сохранение меняет только настройки загрузчика.','Saving changes only the loader settings.'),'dim',True)
+   line=row(extra);label(line,tr_msg('Язык Aurora'),'dim',False,1);lang=CenterCombo();lang.addItems(list(dict.fromkeys([aur.get('language') or LOADER_LANGUAGE,'en','ru'])));lang.setMinimumWidth(90);line.addWidget(lang)
+  status=label(extra,tr_msg('Сохранение меняет только настройки загрузчика.'),'dim',True)
   def save():
    try:
     releases.ready()

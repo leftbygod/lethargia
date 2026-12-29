@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from urllib.request import Request, urlopen
 
+from language import tr_msg
 from library import BASE, SANDBOX, running
 
 REPO = "leftbygod/lethargia"
@@ -22,7 +23,7 @@ def version(text):
     part = r"(?:0|[1-9]\d{0,5})"
     pattern = part + r"(?:\." + part + r"){2,3}"
     if not re.fullmatch(pattern, text, re.ASCII):
-        raise ValueError("Invalid version")
+        raise ValueError(tr_msg('Неверная версия'))
     parts = tuple(map(int, text.split(".")))
     return parts if len(parts) == 4 else parts + (0,)
 
@@ -43,7 +44,7 @@ def select(release, current):
     if (asset["browser_download_url"] != url or asset["state"] != "uploaded"
             or not 0 < asset["size"] <= LIMIT
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", asset["digest"] or "")):
-        raise ValueError("Invalid installer metadata")
+        raise ValueError(tr_msg('Неверные данные установщика'))
     return tag[1:], url, asset["size"], asset["digest"][7:]
 
 
@@ -62,17 +63,17 @@ def download(update):
     h = hashlib.sha256()
     with urlopen(url, timeout=45) as response, path.open("xb") as file:
         if not response.url.startswith("https://"):
-            raise ValueError("Expected HTTPS")
+            raise ValueError(tr_msg('Требуется HTTPS'))
         remaining = size
         while remaining:
             chunk = response.read(min(1024**2, remaining))
             if not chunk:
-                raise ValueError("Incomplete download")
+                raise ValueError(tr_msg('Загрузка не завершена'))
             file.write(chunk)
             h.update(chunk)
             remaining -= len(chunk)
         if response.read(1) or h.hexdigest() != digest:
-            raise ValueError("Invalid SHA-256")
+            raise ValueError(tr_msg('Неверная контрольная сумма SHA-256'))
     return path
 
 
@@ -90,7 +91,7 @@ def launch(path, target):
     try:
         subprocess.Popen([str(path), "--update", str(BASE), str(pid), target], cwd=path.parent)
         if kernel.WaitForSingleObject(ready, 5000) != 0:
-            raise TimeoutError("Installer did not start")
+            raise TimeoutError(tr_msg('Установщик не запустился'))
     finally:
         kernel.CloseHandle(ready)
 
@@ -102,7 +103,6 @@ def busy(window):
 
 def offer(window, update, dialog=None):
     from PySide6.QtWidgets import QMessageBox, QApplication
-    from language import EN
     from flatui import WorkLocal
 
     target = update[0]
@@ -112,13 +112,12 @@ def offer(window, update, dialog=None):
         return busy(window) or (active is not None and active is not dialog)
 
     if blocked() or not window.isVisible():
-        window.hint.setText("Update postponed" if EN else "Обновление отложено")
+        window.hint.setText(tr_msg('Обновление отложено'))
         if dialog is not None and QApplication.activeModalWidget() is dialog:
             QMessageBox.information(dialog, f"Lethargia {target}", window.hint.text())
         return
     title = f"Lethargia {target}"
-    message = ("Download and install the new version? Lethargia will restart."
-               if EN else "Скачать и установить новую версию? Lethargia перезапустится.")
+    message = tr_msg('Скачать и установить новую версию? Lethargia перезапустится.')
     automatic = not window.manual and window.prefs.get('autoInstall', False)
     parent = QApplication.activeModalWidget() or window
     if not automatic and QMessageBox.question(parent, title, message) != QMessageBox.Yes:
@@ -130,7 +129,7 @@ def offer(window, update, dialog=None):
         if isinstance(path, Exception):
             QMessageBox.warning(QApplication.activeModalWidget() or window, title, str(path))
         elif blocked():
-            window.hint.setText("Update postponed" if EN else "Обновление отложено")
+            window.hint.setText(tr_msg('Обновление отложено'))
         else:
             try:
                 launch(path, target)
@@ -141,7 +140,7 @@ def offer(window, update, dialog=None):
                 QMessageBox.warning(QApplication.activeModalWidget() or window, title, str(error))
 
     window.checking = True
-    window.hint.setText(("Downloading " if EN else "Скачивание ") + title)
+    window.hint.setText(tr_msg('Скачивание {name}', name=title))
     window.hub_job = WorkLocal(lambda: download(update))
     window.hub_job.done.connect(finished)
     window.hub_job.start()

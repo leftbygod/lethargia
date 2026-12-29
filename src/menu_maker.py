@@ -1,4 +1,4 @@
-from language import EN,tr_msg
+from language import tr_msg
 from widgets import *
 import struct
 # Share the author's namespace so paths containing spaces stay out of expressions.
@@ -138,7 +138,7 @@ def show_menu(owner,p):
   body=area(l);checks=[]
   from flatui import Tick
   for i,r in enumerate(rows):
-   b=Tick(r[0]+'    /    '+r[1]+(tr_msg('    (вкл / выкл)') if len(r[3])==2 else f'    ({len(r[3])} options)' if EN else f'    ({len(r[3])} вар.)'));b.setToolTip(r[4]+chr(10)+r[5]);b.setChecked(i<LIMIT);body.addWidget(b);checks.append(b)
+   b=Tick(r[0]+'    /    '+r[1]+(tr_msg('    (вкл / выкл)') if len(r[3])==2 else tr_msg('    ({count} вар.)', count=len(r[3]))));b.setToolTip(r[4]+chr(10)+r[5]);b.setChecked(i<LIMIT);body.addWidget(b);checks.append(b)
   body.addStretch();label(l,tr_msg('Бета. В папку мода добавится LethargiaPanel. Авторские файлы не меняются.'),'dim',True)
   line=row(l);btn(line,tr_msg('Отмена'),dlg.reject);btn(line,tr_msg('Создать меню'),dlg.accept,'go')
   if dlg.exec():

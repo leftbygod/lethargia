@@ -2,7 +2,8 @@ import json
 import os
 import re
 
-from widgets import (BASE, EN, QDialog, QDesktopServices, QLineEdit, QUrl,
+from language import tr_msg
+from widgets import (BASE, QDialog, QDesktopServices, QLineEdit, QUrl,
                      Qt, btn, clean, dump, label, read, row, safe, stack, title)
 
 SITES = {
@@ -168,12 +169,12 @@ def source_dialog(owner, path, values=None):
     if values is None:
         values = discover(path)
     dialog = QDialog(owner)
-    dialog.setWindowTitle('Mod source' if EN else 'Источник мода')
+    dialog.setWindowTitle(tr_msg('Источник мода'))
     dialog.setFixedWidth(490)
     layout = stack(dialog, 20, 10)
     label(layout, title(path), 'h2', True)
     fields = {}
-    for key, name in zip(FIELDS, ('Author', 'Link', 'Source') if EN else ('Автор', 'Ссылка', 'Ресурс')):
+    for key, name in zip(FIELDS, (tr_msg('Автор'), tr_msg('Ссылка'), tr_msg('Ресурс'))):
         label(layout, name, 'cap')
         edit = QLineEdit(values.get(key, ''))
         edit.setMaxLength(8192 if key == 'url' else 160)
@@ -183,7 +184,7 @@ def source_dialog(owner, path, values=None):
     link = fields['url']
     preview = row(layout)
     text = label(preview, '', 'dim', False, 1)
-    open_button = btn(preview, 'Open' if EN else 'Открыть',
+    open_button = btn(preview, tr_msg('Открыть'),
                       lambda: QDesktopServices.openUrl(QUrl(valid_url(link.text().strip()))))
     def update():
         url = valid_url(link.text().strip())
@@ -194,18 +195,18 @@ def source_dialog(owner, path, values=None):
         text.setVisible(bool(url))
     link.textChanged.connect(update)
     update()
-    message = label(layout, 'All fields are optional.' if EN else 'Все поля необязательны.', 'dim', True)
+    message = label(layout, tr_msg('Все поля необязательны.'), 'dim', True)
     actions = row(layout)
-    skip = 'Skip' if EN else 'Пропустить'
+    skip = tr_msg('Пропустить')
     if source_key(path) in owner.prefs.get('modSources', {}) and any(values.values()):
-        skip = 'Cancel' if EN else 'Отмена'
+        skip = tr_msg('Отмена')
     btn(actions, skip, dialog.reject)
     def save():
         result = {key: field.text().strip() for key, field in fields.items()}
         if result['url']:
             result['url'] = valid_url(result['url'])
             if not result['url']:
-                message.setText('Check the link.' if EN else 'Проверь ссылку.')
+                message.setText(tr_msg('Проверь ссылку.'))
                 return
         try:
             save_source(owner, path, result)
@@ -213,5 +214,5 @@ def source_dialog(owner, path, values=None):
             message.setText(str(exc))
             return
         dialog.accept()
-    btn(actions, 'Save' if EN else 'Сохранить', save, 'go')
+    btn(actions, tr_msg('Сохранить'), save, 'go')
     dialog.exec()
