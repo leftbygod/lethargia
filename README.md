@@ -14,6 +14,11 @@
   Created by <a href="https://github.com/leftbygod">leftbygod</a> · English and Russian
 </p>
 
+> [!WARNING]
+> **Download and use Lethargia at your own risk.** This is my personal hobby project. AI generated all of the code. Bugs may break your mod setup or cause data loss. Back up your mods and settings before trying it.
+>
+> I only work on Lethargia when I need to, so updates will be rare and some bugs may never be fixed. I have no plans to distribute future builds outside GitHub.
+
 Install mod loaders, add your mods and launch the game from Lethargia. The first-run wizard sets up XXMI with WWMI for Wuthering Waves or Aurora for Silver Palace.
 
 Manage character libraries, switch between mod presets, edit supported hotkeys and keep an interactive map open over the game. Lethargia runs in the system tray and uses separate libraries for each game.
@@ -81,7 +86,7 @@ The build produces a single Lethargia-Setup.exe. The output directory also holds
 
 The [Lethargia License 1.0](LICENSE) covers the original code. You may use, modify and share it free of charge for noncommercial purposes. Commercial distribution is allowed only for substantially reworked versions that credit leftbygod as the original author and provide a visible link to https://github.com/leftbygod/lethargia. Original copies and minor modifications may only be shared free of charge for noncommercial purposes. Third-party components retain their own licenses.
 
-Lethargia was designed, directed, tested and refined by [leftbygod](https://github.com/leftbygod) with the assistance of OpenAI's [ChatGPT](https://chatgpt.com/) and [Codex](https://openai.com/codex/) for programming, debugging, documentation and visual materials.
+[leftbygod](https://github.com/leftbygod) designed the project, directed development and tested the results. OpenAI's [ChatGPT](https://chatgpt.com/) and [Codex](https://openai.com/codex/) generated the code and helped with debugging, documentation and visual materials.
 
 Open **About and credits** from the sidebar for the author's profile, source code, releases, issue tracker and component credits.
 
