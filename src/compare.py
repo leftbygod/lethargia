@@ -100,6 +100,9 @@ class Compare(QWidget):
   keys=library.silver_keys(p,deferred) if p.is_file() and p.is_relative_to(SP) else info(p)[1]
   if p.is_dir() and ((p/'LethargiaPanel').is_dir() or (keys and menu_maker.cycles(p))):
    btn(r,tr_msg('Меню'),partial(menu_maker.show_menu,self.owner,p),'quiet').setToolTip(tr_msg('Создать или отключить меню WWMI'))
+  if not self.owner.game and p.is_dir() and p.is_relative_to(WU):
+   from viewer import show_viewer
+   btn(r,'3D',partial(show_viewer,self.owner,p),'quiet').setToolTip(tr_msg('Открыть модель в 3D'))
   def more():
    menu=QMenu(c)
    saved=self.owner.prefs.get('modSources',{}).get(mod_sources.source_key(p),{})

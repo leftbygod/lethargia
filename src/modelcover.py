@@ -385,7 +385,7 @@ def build_preview(p,color,stamp):
   except OSError:pass
  return image
 
-def build_wuwa(p,color,preview=None):
+def wuwa_inputs(p):
  docs=[];vals={};stamp=[]
  for f in inis(p):
   if f.stat().st_size>5000000:continue
@@ -395,6 +395,10 @@ def build_wuwa(p,color,preview=None):
    vals.setdefault(k,float(v))
   docs.append((f,s))
  options=list(mesh_options(p,docs,asset_catalog(p)))
+ return options,vals,stamp
+
+def build_wuwa(p,color,preview=None):
+ options,vals,stamp=wuwa_inputs(p)
  for _,d,_ in options:
   for name in ('Index.buf','Position.buf'):
    buf=d/name
@@ -431,17 +435,24 @@ def build_wuwa(p,color,preview=None):
    if mesh.short:mesh.expand_indices(P(stack.enter_context(tempfile.TemporaryDirectory())))
   return render_options(p,color,options,vals,extras if color else {},root,dest,preview)
 
-def render_options(p,color,options,vals,extras,root,dest,preview=None):
+def ordered_meshes(options):
  # Prefer a complete portrait variant to a slightly larger body-only package.
  def rank(o):
   size,d,s=o
   return size*(1.12 if '[textureoverridecomponent6]' in s or '[textureoverridecomponent7]' in s else 1)
+ return sorted(options,key=rank,reverse=True)[:12]
+
+def draw_batches(s,vals,slots):
+ body=batches(s,vals,slots)
+ if not body and vals.get('swapvar')==0 and 'master\\swapvar' in s:
+  body=batches(s,dict(vals,swapvar=1),slots)
+ return body
+
+def render_options(p,color,options,vals,extras,root,dest,preview=None):
  for args in ([],['--parts']):
-  for size,d,s in sorted(options,key=rank,reverse=True)[:12]:
+  for size,d,s in ordered_meshes(options):
    slots={} if color else None
-   body=batches(s,vals,slots)
-   if not body and vals.get('swapvar')==0 and 'master\\swapvar' in s:
-    body=batches(s,dict(vals,swapvar=1),slots)
+   body=draw_batches(s,vals,slots)
    if not body:continue
    try:
     with tempfile.TemporaryDirectory() as tmp:
@@ -459,7 +470,7 @@ def render_options(p,color,options,vals,extras,root,dest,preview=None):
   if color:break
 
 
-def attach_mesh(p,d,options,vals,cmd,folder,color):
+def attach_mesh(p,d,options,vals,cmd,folder,color,parts=None):
  # Join complementary mesh packages in the same WWMI coordinates.
  import array
  if len(options)<2:return d,cmd
@@ -503,7 +514,7 @@ def attach_mesh(p,d,options,vals,cmd,folder,color):
    slots={};body=batches(s,local,slots)
    if not body:continue
    first=max(int(x.split()[2]) for x in cmd.splitlines()) if color else 0
-   extra=color_inputs(p,path,s,body,folder,slots,local,first) if color else body
+   extra=color_inputs(p,path,s,body,folder,slots,local,first,partial=parts is not None) if color else body
    if not extra:continue
    base=(d/'Index.buf').stat().st_size
    if base+(path/'Index.buf').stat().st_size>48000000:continue
@@ -514,6 +525,10 @@ def attach_mesh(p,d,options,vals,cmd,folder,color):
    for name in (['Position.buf','TexCoord.buf'] if color else ['Position.buf']):
     (folder/name).write_bytes((d/name).read_bytes()+(path/name).read_bytes())
    lines=[str(int(line.split(' ',1)[0])+base//4)+' '+line.split(' ',1)[1] for line in extra.splitlines()]
+   if parts is not None:
+    for key,(component,_) in slots.items():
+     offset,count=map(int,key.split())
+     parts[offset+base//4,count]=component
    return folder,cmd+'\n'+'\n'.join(lines)
   except (ValueError,OSError,struct.error):continue
  return d,cmd
@@ -1140,7 +1155,7 @@ def neutral_material(role):
    pixels.append(255)
  return pixels
 
-def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=()):
+def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=(),partial=False):
  vals=vals or {}
  tex=d/'TexCoord.buf'
  if not tex:return
@@ -1354,7 +1369,7 @@ def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=()):
    if write_material(folder,idx,decode_map(path,records[path],side,True),True):maps[path]=idx
   idx=maps.get(path,0)
   if idx:count+=num
-  elif roles.get(comp) in ('face','eye'):
+  elif not partial and roles.get(comp) in ('face','eye'):
    role=roles[comp]
    if role not in maps and first+len(maps)<192:
     idx=first+len(maps)+1
@@ -1368,4 +1383,4 @@ def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=()):
    eyes=[z for c,a in samples.items() if roles[c]=='eye' for z,_ in a]
    lens=bool(zs and eyes and 2<max(zs)-min(zs)<6 and abs(max(zs)+min(zs)-max(eyes)-min(eyes))<3)
   cmds[command]=command+' '+str(idx)+(' lens' if lens else '')
- if count>=total*.60:return '\n'.join(cmds[k] for k in ordered)
+ if partial or count>=total*.60:return '\n'.join(cmds[k] for k in ordered)

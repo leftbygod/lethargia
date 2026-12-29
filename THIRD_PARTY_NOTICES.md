@@ -2,6 +2,10 @@
 
 Lethargia is an independent project by [leftbygod](https://github.com/leftbygod). Names identify compatible games, tools and services.
 
+## WuWa 3D viewer
+
+[Three.js 0.180.0](https://www.npmjs.com/package/three/v/0.180.0), including OrbitControls, © 2010–2025 Three.js authors. MIT license in [viewer/LICENSE](viewer/LICENSE). The installed copy is in flat/viewer.
+
 ## Files in this repository
 
 - Google Material Design Icons, Rounded, Apache-2.0. Original PNGs from [Google](https://github.com/google/material-design-icons), tinted at runtime. [Apache 2.0](flat/Material.txt) · [Asset sources](flat/Credits.txt).

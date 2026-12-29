@@ -572,6 +572,12 @@ MESSAGES = {
  "Файлов ({count})": "Files ({count})",
  "Скачивание {name}": "Downloading {name}",
  "Также назначено на {name}": "Also assigned to {name}",
+ "Открыть модель в 3D": "Open model in 3D",
+ "Подготовка модели…": "Preparing model…",
+ "ЛКМ — вращение   ·   Колесо — масштаб   ·   ПКМ — перемещение": "Left drag to rotate   ·   Scroll to zoom   ·   Right drag to pan",
+ "Сбросить вид": "Reset view",
+ "Для просмотра 3D нужен аппаратный WebGPU или WebGL 2.": "3D viewing requires hardware-accelerated WebGPU or WebGL 2.",
+ "Не удалось загрузить модель из этого мода.": "Could not load a model from this mod.",
 }
 
 # Russian source strings are the keys. Only ambiguous captions need an explicit key.

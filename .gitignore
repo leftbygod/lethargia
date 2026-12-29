@@ -5,6 +5,10 @@
 !/LICENSE
 !/requirements.txt
 !/build.py
+!/viewer/
+!/viewer/*.js
+!/viewer/index.html
+!/viewer/LICENSE
 !/src/
 !/src/*.py
 !/src/*.cs

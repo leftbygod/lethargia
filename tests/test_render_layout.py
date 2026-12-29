@@ -73,6 +73,30 @@ match_dhash = 1234567890123457
 
 
 class LayoutTests(unittest.TestCase):
+    def test_viewer_uses_active_draws_and_invalidates_changed_inputs(self):
+        import viewer_model
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, True, filtered=True)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            with patch.object(library, 'WU', root):
+                stamp, payload = viewer_model.load(mod)
+                size = struct.unpack_from('<I', payload)[0]
+                header = json.loads(payload[4:4+size])
+                self.assertEqual(header['indices'], 12)
+                self.assertEqual([part['component'] for part in header['parts']], ['0', '1'])
+                self.assertEqual(len(header['textures']), 2)
+                self.assertEqual(viewer_model.load(mod, stamp), (stamp, b''))
+                ini = next(mod.rglob('starter.ini'))
+                ini.write_text(ini.read_text().replace('global $style = 0', 'global $style = 1'))
+                new_stamp, changed = viewer_model.load(mod, stamp)
+                self.assertNotEqual(new_stamp, stamp)
+                self.assertNotEqual(changed, payload)
+                self.assertEqual(len(json.loads(changed[4:4+struct.unpack_from('<I', changed)[0]])['textures']), 1)
+
     def test_texture_variant_order(self):
         body = """[textureoverridecostume]
 if $variant == 1
