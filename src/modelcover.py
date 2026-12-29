@@ -470,7 +470,7 @@ def render_options(p,color,options,vals,extras,root,dest,preview=None):
   if color:break
 
 
-def attach_mesh(p,d,options,vals,cmd,folder,color,parts=None):
+def attach_mesh(p,d,options,vals,cmd,folder,color,parts=None,materials=None,extras=None):
  # Join complementary mesh packages in the same WWMI coordinates.
  import array
  if len(options)<2:return d,cmd
@@ -514,7 +514,8 @@ def attach_mesh(p,d,options,vals,cmd,folder,color,parts=None):
    slots={};body=batches(s,local,slots)
    if not body:continue
    first=max(int(x.split()[2]) for x in cmd.splitlines()) if color else 0
-   extra=color_inputs(p,path,s,body,folder,slots,local,first,partial=parts is not None) if color else body
+   extra=color_inputs(p,path,s,body,folder,slots,local,first,partial=parts is not None,
+                      extras=(extras or {}).get(component_id(s),()),materials=materials) if color else body
    if not extra:continue
    base=(d/'Index.buf').stat().st_size
    if base+(path/'Index.buf').stat().st_size>48000000:continue
@@ -1064,7 +1065,7 @@ def decode_blocks(payload,w,h,n,side,rgba=False):
   return bytes(small.constBits())
  # Filter straight RGB separately: many WWMI diffuse textures store
  # valid colour in texels with zero alpha.
- if (w,h)==(side,side):return bytearray(rgb)
+ if side is None or (w,h)==(side,side):return bytearray(rgb)
  source=QImage(rgb,w,h,w*4,QImage.Format_RGBX8888)
  small=source.scaled(side,side,Qt.IgnoreAspectRatio,Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBX8888)
  result=bytearray(small.constBits())
@@ -1073,8 +1074,7 @@ def decode_blocks(payload,w,h,n,side,rgba=False):
  result[3::4]=bytes(mask.constBits())
  return result
 
-def write_material(folder,index,image,cutout=False):
- if not image:return False
+def material_mode(image,cutout):
  alpha=image[3::4]
  # Mode is stored in a separate flag byte before the pixels.
  mode=0
@@ -1083,6 +1083,11 @@ def write_material(folder,index,image,cutout=False):
   if alpha.count(255)<len(alpha)*.05 and len(alpha)>=1024*1024:
    sample=range(0,len(alpha),127)
    if sum(1 for i in sample if image[i*4]==0 and image[i*4+1]==0 and image[i*4+2]==0 and 30<alpha[i]<190)>.025*len(sample):mode=2
+ return mode
+
+def write_material(folder,index,image,cutout=False):
+ if not image:return False
+ mode=material_mode(image,cutout)
  with (folder/(str(index)+'.rgba')).open('wb') as stream:
   stream.write(bytes([mode]));stream.write(image)
  return True
@@ -1155,7 +1160,7 @@ def neutral_material(role):
    pixels.append(255)
  return pixels
 
-def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=(),partial=False):
+def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=(),partial=False,materials=None):
  vals=vals or {}
  tex=d/'TexCoord.buf'
  if not tex:return
@@ -1364,16 +1369,23 @@ def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=(),partial=Fal
    if comp not in choices:choices[comp]=choose(comp)
    path=choices[comp]
   if path and path not in maps and first+len(maps)<192:
-   side=min(1<<(max(records[path][:2])-1).bit_length(),2048 if max(records[path][:2])>=4096 and len(maps)<6 else 1024 if len(maps)<16 else 512 if len(maps)<96 else 256)
    idx=first+len(maps)+1
-   if write_material(folder,idx,decode_map(path,records[path],side,True),True):maps[path]=idx
+   if materials is not None:
+    materials[idx]=(path,records[path],roles.get(comp))
+    maps[path]=idx
+   else:
+    side=min(1<<(max(records[path][:2])-1).bit_length(),2048 if max(records[path][:2])>=4096 and len(maps)<6 else 1024 if len(maps)<16 else 512 if len(maps)<96 else 256)
+    if write_material(folder,idx,decode_map(path,records[path],side,True),True):maps[path]=idx
   idx=maps.get(path,0)
   if idx:count+=num
-  elif not partial and roles.get(comp) in ('face','eye'):
+  elif (not partial or materials is not None) and roles.get(comp) in ('face','eye'):
    role=roles[comp]
    if role not in maps and first+len(maps)<192:
     idx=first+len(maps)+1
-    if write_material(folder,idx,neutral_material(role)):maps[role]=idx
+    if materials is not None:
+     materials[idx]=(None,None,role)
+     maps[role]=idx
+    elif write_material(folder,idx,neutral_material(role)):maps[role]=idx
    idx=maps.get(role,0)
   # A textureless transparent lens sits directly over the iris. Require
   # both an eyewear declaration and matching geometry to avoid hiding masks.

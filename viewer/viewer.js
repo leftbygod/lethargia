@@ -74,16 +74,23 @@ function readModel(buffer) {
     }
     radius = bounds.getBoundingSphere(new THREE.Sphere()).radius;
     if (!(radius > 0)) throw new Error('mesh');
-    for (const { id, side, clip } of meta.textures) {
-        const data = take(Uint8Array, side * side * 4);
-        for (let i = 0; i < data.length; i += 4) {
+    const limit = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : device.limits.maxTextureDimension2D;
+    if (meta.textures.some(t => Math.max(t.width, t.height) > limit)) {
+        throw new Error('limit');
+    }
+    const anisotropy = Math.min(8, renderer.getMaxAnisotropy() || 1);
+    for (const { id, width, height, clip } of meta.textures) {
+        const data = take(Uint8Array, width * height * 4);
+        for (let i = 0; clip && i < data.length; i += 4) {
             const a = data[i + 3];
             const dark = data[i] < 14 && data[i + 1] < 14 && data[i + 2] < 14;
             const cut = clip && a === 0 && dark ||
                 clip === 2 && a > 30 && a < 190 && !(data[i] | data[i + 1] | data[i + 2]);
             data[i + 3] = cut ? 0 : 255;
         }
-        const texture = new THREE.DataTexture(data, side, side);
+        const texture = new THREE.DataTexture(data, width, height);
+        texture.anisotropy = anisotropy;
+        texture.userData.cutout = clip !== 0;
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
         texture.magFilter = THREE.LinearFilter;
@@ -92,6 +99,7 @@ function readModel(buffer) {
         texture.needsUpdate = true;
         textures.set(id, texture);
     }
+    if (meta.textures.some(t => t.fallback)) report('approximate');
     if (offset !== buffer.byteLength) throw new Error('mesh');
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
@@ -103,7 +111,8 @@ function readModel(buffer) {
         if (!materials.has(key)) {
             materials.set(key, new THREE.MeshStandardMaterial({
                 color: part.material ? 0xffffff : 0xb5b7bc, side: THREE.DoubleSide,
-                map: textures.get(part.material) ?? null, alphaTest: 0.5,
+                map: textures.get(part.material) ?? null,
+                alphaTest: textures.get(part.material)?.userData.cutout ? 0.5 : 0,
                 roughness: 1, transparent: part.lens, opacity: part.lens ? 0.15 : 1,
                 depthWrite: !part.lens
             }));
@@ -204,7 +213,7 @@ async function start() {
         report('ready ' + backend);
     } catch (error) {
         console.error(error.stack);
-        if (!closed) report('mesh');
+        if (!closed) report(error.message === 'limit' ? 'limit' : 'mesh');
     }
 }
 start();

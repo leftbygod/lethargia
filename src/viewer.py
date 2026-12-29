@@ -9,6 +9,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
 from language import tr_msg
+from flatui import CenterCombo
 from library import BASE, clean, title
 from widgets import QDialog, btn, label, row, stack
 
@@ -71,7 +72,9 @@ class Viewer(QDialog):
         self.view = None
         self.profile = None
         self.closing = False
+        self.path = path
         self.key = path.parent / clean(path)
+        self.job = None
         layout = stack(self, 12, 8)
         self.screen = stack()
         layout.addLayout(self.screen, 1)
@@ -80,13 +83,34 @@ class Viewer(QDialog):
         actions = row(layout)
         label(actions, tr_msg('ЛКМ — вращение   ·   Колесо — масштаб   ·   ПКМ — перемещение'),
               'dim', True, 1)
+        self.quality = CenterCombo()
+        self.quality.addItems(['1K', '2K', '4K'])
+        self.quality.setFixedWidth(78)
+        self.quality.setToolTip(tr_msg('Качество текстур. Максимум зависит от доступной памяти.'))
+        self.quality.setCurrentIndex(getattr(owner, 'viewer_quality', 2))
+        self.quality.activated.connect(self.start_load)
+        actions.addWidget(self.quality)
+        self.approximation = label(layout, tr_msg('Текстуры лица или глаз отсутствуют. Показан условный материал.'), 'dim', True)
+        self.approximation.hide()
         self.reset = btn(actions, tr_msg('Сбросить вид'), self.reset_view)
         self.reset.setEnabled(False)
         btn(actions, tr_msg('Закрыть'), self.reject)
         self.timeout = QTimer(self)
         self.timeout.setSingleShot(True)
         self.timeout.timeout.connect(self.failed)
+        self.start_load()
+
+    def start_load(self):
+        self.discard()
+        self.reset.setEnabled(False)
+        self.status.setText(tr_msg('Подготовка модели…'))
+        self.status.show()
+        self.status.setMaximumHeight(28)
+        self.approximation.hide()
         self.timeout.start(45000)
+        owner = self.parent()
+        owner.viewer_quality = self.quality.currentIndex()
+        quality = (1024, 2048, 4096)[owner.viewer_quality]
         cache = getattr(owner, 'viewer_cache', None)
         self.cached = cache if cache and cache[0] == self.key else None
         self.job = QProcess(QApplication.instance())
@@ -95,7 +119,7 @@ class Viewer(QDialog):
         self.job.errorOccurred.connect(self.process_error)
         args = [] if getattr(sys, 'frozen', False) else [str(Path(__file__).with_name('hub.py'))]
         cached_stamp = self.cached[1] if self.cached else '-'
-        self.job.start(sys.executable, args + ['--viewer-model', str(path), cached_stamp])
+        self.job.start(sys.executable, args + ['--viewer-model', str(self.path), cached_stamp, str(quality)])
 
     def process_error(self, error):
         if error == QProcess.FailedToStart:
@@ -128,7 +152,7 @@ class Viewer(QDialog):
         self.page.setBackgroundColor(Qt.transparent)
         self.view.setPage(self.page)
         self.screen.addWidget(self.view, 1)
-        self.view.hide()
+        self.view.show()
         self.page.renderProcessTerminated.connect(self.failed)
         self.view.loadFinished.connect(lambda ok: None if ok else self.failed())
         self.view.load(URL)
@@ -136,11 +160,15 @@ class Viewer(QDialog):
     def report(self, message):
         if self.closing:
             return
-        if message.startswith('ready ') and self.timeout.isActive():
+        if message == 'approximate':
+            self.approximation.show()
+        elif message == 'limit' and self.quality.currentIndex() > 0:
+            self.quality.setCurrentIndex(self.quality.currentIndex() - 1)
+            self.start_load()
+        elif message.startswith('ready ') and self.timeout.isActive():
             self.timeout.stop()
             self.backend = message[6:]
             self.status.hide()
-            self.view.show()
             self.reset.setEnabled(True)
             self.reset.setToolTip(self.backend)
         elif message == 'gpu':
@@ -161,29 +189,30 @@ class Viewer(QDialog):
         if self.view:
             self.view.hide()
             self.page.runJavaScript('window.disposeViewer?.()')
+        self.status.setMaximumHeight(16777215)
         self.status.setText(message if isinstance(message, str)
                             else tr_msg('Не удалось загрузить модель из этого мода.'))
         self.status.show()
 
+    def discard(self):
+        if self.job:
+            self.job.finished.disconnect(self.prepared)
+            self.job.errorOccurred.disconnect(self.process_error)
+            self.job.kill()
+            self.job = None
+        if self.view:
+            # Release the previous page independently of the next quality request.
+            view, self.view = self.view, None
+            view.hide()
+            view.setParent(None)
+            self.page.runJavaScript('window.disposeViewer?.()', lambda _: view.deleteLater())
+            QTimer.singleShot(1000, view.deleteLater)
+
     def done(self, result):
         self.closing = True
         self.timeout.stop()
-        if self.job:
-            self.job.kill()
-        if self.view:
-            # Keep the page alive until JS releases the GPU context. A crashed
-            # renderer may never reply, so bound the deferred cleanup.
-            view = self.view
-            view.hide()
-            view.setParent(None)
-            self.page.runJavaScript('window.disposeViewer?.()', self.release_view)
-            QTimer.singleShot(1000, view.deleteLater)
+        self.discard()
         super().done(result)
-
-    def release_view(self, *_):
-        if self.view:
-            self.view.deleteLater()
-            self.view = None
 
 
 def show_viewer(owner, path):

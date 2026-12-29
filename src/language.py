@@ -578,6 +578,8 @@ MESSAGES = {
  "Сбросить вид": "Reset view",
  "Для просмотра 3D нужен аппаратный WebGPU или WebGL 2.": "3D viewing requires hardware-accelerated WebGPU or WebGL 2.",
  "Не удалось загрузить модель из этого мода.": "Could not load a model from this mod.",
+ "Качество текстур. Максимум зависит от доступной памяти.": "Texture quality. The maximum depends on available memory.",
+ "Текстуры лица или глаз отсутствуют. Показан условный материал.": "Face or eye textures are missing. An approximate material is shown.",
 }
 
 # Russian source strings are the keys. Only ambiguous captions need an explicit key.

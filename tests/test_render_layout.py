@@ -90,12 +90,37 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual([part['component'] for part in header['parts']], ['0', '1'])
                 self.assertEqual(len(header['textures']), 2)
                 self.assertEqual(viewer_model.load(mod, stamp), (stamp, b''))
+                other, low = viewer_model.load(mod, stamp, 1024)
+                self.assertNotEqual(other, stamp)
+                self.assertTrue(low)
                 ini = next(mod.rglob('starter.ini'))
                 ini.write_text(ini.read_text().replace('global $style = 0', 'global $style = 1'))
                 new_stamp, changed = viewer_model.load(mod, stamp)
                 self.assertNotEqual(new_stamp, stamp)
                 self.assertNotEqual(changed, payload)
                 self.assertEqual(len(json.loads(changed[4:4+struct.unpack_from('<I', changed)[0]])['textures']), 1)
+
+    def test_viewer_mip_and_budget(self):
+        import viewer_model as viewer
+        self.assertEqual(viewer.image_size(2048, 512, 1024), (1024, 256))
+        self.assertEqual(viewer.image_size(256, 128, 4096), (256, 128))
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'atlas.dds'
+            header = dds(0)[:148]
+            struct.pack_into('<II', header, 12, 256, 512)
+            struct.pack_into('<I', header, 28, 2)
+            red = struct.pack('<HHI', 0xf800, 0, 0)
+            green = struct.pack('<HHI', 0x07e0, 0, 0)
+            file.write_bytes(header + red * (128 * 64) + green * (64 * 32))
+            pixels = viewer.read_pixels(file, (512, 256, 1), (256, 128))
+            self.assertEqual(pixels[:4], bytes((0, 255, 0, 255)))
+            self.assertEqual(len(pixels), 256 * 128 * 4)
+        materials = {i: (None, (4096, 4096, 7), 'eye' if i == 1 else None) for i in range(1, 21)}
+        draws = [dict(material=i, count=i * 3) for i in materials]
+        sizes = viewer.texture_sizes(materials, draws, 4096, 10 * 1024**2)
+        self.assertEqual(sizes[1], (4096, 4096))
+        self.assertLessEqual(sum(w * h * 4 for w, h in sizes.values()), 144 * 1024**2)
+        self.assertTrue(all(w >= 1024 for w, _ in sizes.values()))
 
     def test_texture_variant_order(self):
         body = """[textureoverridecostume]
