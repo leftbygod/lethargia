@@ -698,6 +698,8 @@ if __name__=='__main__':
     app.aboutToQuit.connect(lambda:pinning.window(int(win.winId()),BASE,True))
    except OSError:pass
   win.enableTray();win.show()
+  import hub_update
+  hub_update.show_future_notice(win)
   win.retention=QTimer(win);win.retention.timeout.connect(lambda:recovery.scheduled(win))
   win.retention.start(3600000);QTimer.singleShot(4000,lambda:recovery.scheduled(win))
   if not SANDBOX:

@@ -458,6 +458,17 @@ class Setup : Form
                 MoveItem(Path.Combine(stage,name),target);
                 replaced.Add(name);
             }
+            // Only the in-app updater supplies an expected version. Keep the
+            // letter pending across an interrupted restart, outside managed files.
+            if (expected != null && !File.Exists(Path.Combine(root,"future-notice.read"))) {
+                const string marker = "future-notice.pending";
+                string pending = Path.Combine(root,marker);
+                if (!File.Exists(pending)) {
+                    File.WriteAllText(Path.Combine(stage,marker),"");
+                    MoveItem(Path.Combine(stage,marker),pending);
+                    replaced.Add(marker);
+                }
+            }
             if (old.Count > 0) {
                 var backups = Path.Combine(root,"backups");
                 CheckPath(backups);

@@ -96,6 +96,66 @@ def launch(path, target):
         kernel.CloseHandle(ready)
 
 
+def show_future_notice(window):
+    """Only the in-app installer queues this letter. Acknowledgment survives upgrades."""
+    pending = BASE / "future-notice.pending"
+    acknowledged = BASE / "future-notice.read"
+    if not pending.is_file() or acknowledged.is_file():
+        return
+
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    from widgets import QDialog, QMessageBox, area, btn, label, row, stack
+
+    class Notice(QDialog):
+        def reject(self):
+            # Escape and window-close requests cannot acknowledge the letter.
+            pass
+
+        def acknowledge(self):
+            try:
+                pending.replace(acknowledged)
+            except OSError:
+                QMessageBox.warning(self, self.windowTitle(), tr_msg(
+                    'Не удалось сохранить подтверждение. Проверь доступ к папке Lethargia и попробуй снова.'))
+                return
+            self.accept()
+
+    dialog = Notice(window)
+    dialog.header.x.hide()
+    dialog.setWindowTitle('Lethargia')
+    screen = window.screen().availableGeometry()
+    dialog.resize(min(680, screen.width() - 32), min(550, screen.height() - 32))
+    layout = stack(dialog, 22, 14)
+    label(layout, tr_msg('О будущем Lethargia'), 'title', True)
+    body = area(layout, 14)
+    label(body, tr_msg(
+        'После проблем с модерацией на GameBanana Lethargia там больше недоступна. '
+        'Я прекращаю попытки распространять и публиковать проект на других площадках, кроме GitHub. '
+        'Я продолжу поддерживать его в первую очередь для личного использования. '
+        'Репозиторий на GitHub останется доступен.'), wrap=True)
+    url = 'https://github.com/' + REPO
+    link = btn(body, url, lambda: QDesktopServices.openUrl(QUrl(url)), 'quiet')
+    link.setAutoDefault(False)
+    label(body, tr_msg(
+        'Lethargia разработана с помощью ИИ. '
+        'Я не программист, хотя лично тестирую приложение перед выпуском обновлений. '
+        'Я не могу гарантировать стабильную работу, отсутствие ошибок в коде или регулярные обновления.'), wrap=True)
+    label(body, tr_msg(
+        'Ты можешь и дальше пользоваться Lethargia. '
+        'Однако если тебе нужно более надёжное решение на долгий срок, я бы рекомендовал присмотреться к другим проверенным менеджерам модов.'), wrap=True)
+    label(body, tr_msg('Спасибо, что дал моему маленькому проекту шанс и доверился мне.'), wrap=True)
+    label(body, '— leftbygod', 'strong')
+    body.addStretch()
+    actions = row(layout)
+    actions.addStretch()
+    confirm = btn(actions, tr_msg('Да, я ознакомился'), dialog.acknowledge, 'go')
+    confirm.setAutoDefault(False)
+    confirm.setDefault(False)
+    dialog.exec()
+    dialog.deleteLater()
+
+
 def busy(window):
     return (window.jobs_busy() or window.validating() or window.updating or window.checking
             or running(0) or running(1) or not window.games.isEnabled())
