@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from urllib.request import Request, urlopen
 
@@ -33,7 +34,19 @@ def installed():
     return path.read_text("ascii").strip() if path.is_file() else ""
 
 
+def channel():
+    marker = BASE / "_internal/channel.txt"
+    if not marker.exists() and not getattr(sys, "frozen", False):
+        return "Stable"
+    try:
+        return marker.read_text("ascii").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
 def select(release, current):
+    if channel() != "Stable":
+        return None
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not tag.startswith("v"):
         return None
@@ -49,7 +62,7 @@ def select(release, current):
 
 
 def check():
-    if SANDBOX or not installed():
+    if SANDBOX or channel() != "Stable" or not installed():
         return None
     request = Request(API, headers={"User-Agent": "Lethargia-desktop", "Accept": "application/vnd.github+json"})
     with urlopen(request, timeout=15) as result:
@@ -57,6 +70,8 @@ def check():
 
 
 def download(update):
+    if channel() != "Stable":
+        raise PermissionError("Public updates require the Stable channel")
     _, url, size, digest = update
     folder = Path(tempfile.mkdtemp(prefix="Lethargia-"))
     path = folder / ASSET
@@ -78,6 +93,8 @@ def download(update):
 
 
 def launch(path, target):
+    if channel() != "Stable":
+        raise PermissionError("Public updates require the Stable channel")
     """Wait for the installer to acquire the running process before closing it."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateEventW.restype = wintypes.HANDLE
@@ -157,7 +174,7 @@ def show_future_notice(window):
 
 
 def busy(window):
-    return (window.jobs_busy() or window.validating() or window.updating or window.checking
+    return (window.exiting or window.jobs_busy() or window.validating() or window.updating or window.checking
             or running(0) or running(1) or not window.games.isEnabled())
 
 
@@ -165,6 +182,8 @@ def offer(window, update, dialog=None):
     from PySide6.QtWidgets import QMessageBox, QApplication
     from flatui import WorkLocal
 
+    if channel() != "Stable":
+        return
     target = update[0]
 
     def blocked():
@@ -186,6 +205,8 @@ def offer(window, update, dialog=None):
     def finished(path):
         window.checking = False
         window.hint.clear()
+        if window.exiting:
+            return
         if isinstance(path, Exception):
             QMessageBox.warning(QApplication.activeModalWidget() or window, title, str(path))
         elif blocked():

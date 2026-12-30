@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6.15 Alpha
+
+- A separate downloads window shows progress, transfer speed and status for both games. Pause, resume, cancel or retry each transfer.
+- Lethargia checks completed downloads before importing them. On exit, confirm cancellation of active transfers. The current installation finishes safely.
+- Stable builds use public GitHub releases. Alpha builds require a local Alpha installer.
+
 ## 0.1.6.2
 
 - After an in-app update, Lethargia shows a one-time note from leftbygod about the project's future. Acknowledging the note keeps it dismissed across subsequent updates.

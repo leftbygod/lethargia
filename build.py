@@ -11,7 +11,8 @@ import struct
 
 ROOT = Path(__file__).resolve().parent
 CSC = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-VERSION = "0.1.6.13"
+VERSION = "0.1.6.15"
+CHANNEL = "Alpha"
 
 
 def compile_cs(source, target, refs, *options):
@@ -48,6 +49,8 @@ def notices(app):
 
 
 def build(output):
+    if CHANNEL not in ("Stable", "Alpha"):
+        raise ValueError("Invalid update channel")
     output.mkdir(parents=True)
     app = output / "Lethargia"
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
@@ -60,6 +63,7 @@ def build(output):
     shutil.copytree(ROOT / "viewer", app / "flat/viewer")
     shutil.copyfile(ROOT / "rounded.ico", app / "rounded.ico")
     (app / "version.txt").write_text(VERSION, encoding="ascii")
+    (app / "_internal/channel.txt").write_text(CHANNEL, encoding="ascii")
     notices(app)
     return app
 

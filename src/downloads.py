@@ -1,5 +1,6 @@
 """Download retention for both libraries. Only explicit, successful installs are eligible."""
 from widgets import *
+from PySide6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEnginePage
 from language import tr_msg
 from flatui import Tick
 import recovery
@@ -141,3 +142,267 @@ def options(owner, folder):
             return alarm(owner, error)
         owner.prefs.update(updated)
         notify_saved(owner, tr_msg('Настройки сохранены'))
+
+State = QWebEngineDownloadRequest.DownloadState
+
+
+def reason(request):
+    # WebEngine can abort on interruptReasonString() for a resumable network error.
+    code = request.interruptReason().name
+    return tr_msg({
+        "38": "Соединение прервано",
+        "ServerForbidden": "Сервер отклонил запрос",
+        "ServerUnauthorized": "Нужна авторизация",
+        "ServerBadContent": "Файл недоступен",
+        "FileNoSpace": "Недостаточно места на диске",
+        "FileAccessDenied": "Нет доступа к файлу",
+        "NetworkDisconnected": "Соединение прервано",
+        "NetworkTimeout": "Время ожидания истекло",
+    }.get(code, "Ошибка загрузки")) + " (" + code + ")"
+
+
+def volume(size):
+    if size < 0:
+        return "?"
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024 or unit == "GiB":
+            return f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def publish(path, folder, name, received, total):
+    """Expose the archive only after WebEngine has closed the complete file."""
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_file_attributes & 1024
+            or received <= 0 or info.st_size != received or (total >= 0 and total != received)):
+        raise ValueError(tr_msg("Неполная загрузка"))
+    destination = folder / name
+    try:
+        return path.rename(destination)
+    except FileExistsError:
+        return path.rename(folder / (uuid.uuid4().hex[:8] + "-" + name))
+
+
+class Transfers(QWidget):
+    def __init__(self, owner, folder):
+        super().__init__(owner, Qt.Tool)
+        self.owner = owner
+        self.folder = folder
+        self.setWindowTitle(tr_msg("Загрузки"))
+        self.resize(490, 300)
+        self.rows = area(stack(self, 12))
+        self.rows.addStretch()
+        self.retries = {}
+        self.timer = QTimer(self)
+        self.timer.setInterval(500)
+        self.timer.timeout.connect(self.refresh)
+
+    def refresh(self):
+        for transfer in list(self.owner.jobs.values()):
+            transfer.refresh()
+        if not self.owner.jobs:
+            self.timer.stop()
+
+    def start(self, request, name, game, target, origin):
+        transfer = Transfer(self, name, game, target, origin)
+        self.rows.insertWidget(0, transfer)
+        self.showNormal()
+        self.raise_()
+        transfer.accept(request)
+
+    def retry(self, request):
+        transfer = self.retries.pop(request.page(), None)
+        if transfer is None:
+            return False
+        transfer.accept(request)
+        return True
+
+
+class Transfer(QFrame):
+    def __init__(self, window, name, game, target, origin):
+        super().__init__()
+        self.window = window
+        self.name = name
+        self.game = game
+        self.target = target
+        self.origin = origin
+        self.request = None
+        self.retry_page = None
+        self.profile = None
+        self.cancelled = False
+        layout = stack(self, 5, 6)
+        title = label(layout, GAME[game] + "  /  " + shorten(name, 390), "strong")
+        title.setToolTip(name)
+        self.progress = QProgressBar()
+        layout.addWidget(self.progress)
+        self.status = label(layout, "", "dim", True)
+        actions = row(layout)
+        self.pause = btn(actions, tr_msg("Пауза"), self.toggle)
+        self.stop = btn(actions, tr_msg("Отмена"), self.cancel)
+        self.again = btn(actions, tr_msg("Повторить"), self.retry)
+        actions.addStretch()
+        self.dismiss = btn(actions, "×", self.deleteLater, "quiet")
+        self.dismiss.setToolTip(tr_msg("Закрыть"))
+
+    def accept(self, request):
+        self.cancelled = False
+        if self.retry_page is None:
+            page = request.page()
+            self.profile = page.profile() if page else None
+            self.url = request.url()
+        try:
+            self.stage = P(tempfile.mkdtemp(prefix=".lethargia-", dir=self.window.folder))
+        except OSError as error:
+            request.cancel()
+            self.release_page()
+            self.terminal(str(error), True)
+            return
+        request.setDownloadDirectory(str(self.stage))
+        # Leave WebEngine's filename intact so Chromium can restart interrupted transfers.
+        self.filename = request.downloadFileName()
+        if (not self.filename or P(self.filename).name != self.filename
+                or os.path.isreserved(self.filename) or ":" in self.filename):
+            request.cancel()
+            self.release_page()
+            self.stage.rmdir()
+            self.terminal(tr_msg("Повтори загрузку с сайта"), True)
+            return
+        self.request = request
+        self.window.owner.jobs[request] = self
+        request.isFinishedChanged.connect(self.finished)
+        request.stateChanged.connect(self.changed)
+        request.isPausedChanged.connect(self.changed)
+        self.pause.show()
+        self.stop.show()
+        self.dismiss.hide()
+        self.again.hide()
+        self.sample = (time.monotonic(), 0)
+        self.speed = 0
+        if not self.window.timer.isActive():
+            self.window.timer.start()
+        request.accept()
+        self.refresh()
+
+    def changed(self):
+        if self.request:
+            self.sample = (time.monotonic(), self.request.receivedBytes())
+            self.speed = 0
+            self.refresh()
+
+    def refresh(self):
+        request = self.request
+        if not request:
+            return
+        received, total = request.receivedBytes(), request.totalBytes()
+        now = time.monotonic()
+        last, previous = self.sample
+        if now - last >= .45:
+            self.speed = max(0, received - previous) / (now - last)
+            self.sample = now, received
+        interrupted = request.state() == State.DownloadInterrupted
+        paused = request.isPaused()
+        self.progress.setRange(0, 1000 if total > 0 else 0)
+        if total > 0:
+            self.progress.setValue(min(1000, received * 1000 // total))
+        self.pause.setText(tr_msg("Продолжить" if paused else "Пауза"))
+        self.pause.setEnabled(not interrupted and not self.cancelled)
+        self.again.setVisible(interrupted and not self.cancelled)
+        if self.cancelled:
+            state = tr_msg("Отмена")
+        elif interrupted:
+            state = tr_msg("Загрузка прервана: {reason}", reason=reason(request))
+        elif paused:
+            state = tr_msg("На паузе")
+        else:
+            state = tr_msg("Скачивание")
+        speed = 0 if paused or interrupted or self.cancelled else self.speed
+        self.status.setText(f"{volume(received)} / {volume(total)}  ·  {volume(speed)}/s  ·  {state}")
+
+    def toggle(self):
+        if not self.request:
+            return
+        if self.request.isPaused():
+            self.request.resume()
+        else:
+            self.request.pause()
+
+    def cancel(self):
+        self.cancelled = True
+        if self.request:
+            self.request.cancel()
+        elif self.retry_page:
+            self.window.retries.pop(self.retry_page, None)
+            self.release_page()
+            self.terminal(tr_msg("Отменено"), True)
+
+    def retry(self):
+        if self.request:
+            self.request.resume()
+            return
+        self.again.setEnabled(False)
+        self.dismiss.hide()
+        self.status.setText(tr_msg("Скачивание"))
+        if not self.profile or self.url.scheme() not in ("http", "https"):
+            self.terminal(tr_msg("Повтори загрузку с сайта"), True)
+            return
+        # The server may override the suggested name or redirect the URL.
+        page = QWebEnginePage(self.profile, self.window)
+        self.retry_page = page
+        self.stop.show()
+        self.window.retries[page] = self
+        page.download(self.url, self.name)
+        QTimer.singleShot(15000, partial(self.retry_timeout, page))
+
+    def retry_timeout(self, page):
+        if self.window.retries.pop(page, None):
+            self.release_page()
+            self.terminal(tr_msg("Повтори загрузку с сайта"), True)
+
+    def release_page(self):
+        if self.retry_page:
+            self.retry_page.deleteLater()
+            self.retry_page = None
+
+    def terminal(self, state, retry):
+        self.pause.hide()
+        self.stop.hide()
+        self.dismiss.show()
+        self.again.setVisible(retry)
+        self.again.setEnabled(True)
+        self.progress.setRange(0, 1000)
+        if retry:
+            self.progress.setValue(0)
+        self.status.setText(state)
+
+    def finished(self):
+        request = self.request
+        if not request or not request.isFinished():
+            return
+        owner = self.window.owner
+        self.request = None
+        owner.jobs.pop(request)
+        path = self.stage / self.filename
+        destination = None
+        cancelled = self.cancelled or request.state() == State.DownloadCancelled
+        try:
+            if cancelled:
+                state = tr_msg("Отменено")
+            elif request.state() != State.DownloadCompleted:
+                state = tr_msg("Загрузка прервана: {reason}", reason=reason(request))
+            else:
+                destination = publish(path, self.window.folder, self.name,
+                                      request.receivedBytes(), request.totalBytes())
+                self.progress.setValue(1000)
+                state = tr_msg("Загружено") + "  ·  " + volume(request.receivedBytes())
+        except (ValueError, OSError) as error:
+            state = str(error)
+        finally:
+            request.deleteLater()
+            self.release_page()
+            # This private directory belongs to just this request.
+            shutil.rmtree(self.stage, ignore_errors=True)
+        self.terminal(state, destination is None)
+        if destination and not owner.exiting:
+            owner.unpackmod(destination, *self.target, self.game, self.origin)
+        if owner.page == 3 and not owner.exiting:
+            owner.listfiles()
