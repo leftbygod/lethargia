@@ -21,6 +21,10 @@ MESSAGES = {
  "Скачивание": "Downloading",
  "Неполная загрузка": "Incomplete download",
  "Повтори загрузку с сайта": "Start the download again from the website",
+ "Можешь закрыть окно. Загрузки продолжатся. Во вкладке «Загрузки» нажми «Показать загрузки», чтобы открыть окно снова.":
+     "You can close this window. Downloads will continue. To reopen it, click Show downloads in the Downloads tab.",
+ "Убрать из списка": "Remove from list",
+ "Убрать запись из окна загрузок. Файл останется на диске.": "Remove this entry from the downloads window. The file stays on disk.",
  "Показать загрузки": "Show downloads",
  "Завершение работы…": "Shutting down…",
  "Есть незавершённые загрузки. Вы уверены, что хотите выйти?": "There are unfinished downloads. Are you sure you want to exit?",
