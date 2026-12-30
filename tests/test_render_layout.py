@@ -226,6 +226,72 @@ endif
                 self.assertNotEqual(one['geometry'], two['geometry'])
                 self.assertEqual(len(two['parts']), 2)
 
+    def test_viewer_material_passes_and_aliases(self):
+        import viewer_bindings as bindings
+        from viewer_forms import Profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, False)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            ini = next(mod.rglob('starter.ini'))
+            ini.write_text(ini.read_text().replace('ps-t3 = ref ResourceA', """
+if ps-t0->format == 98 && ps-t1->format == 77 && ps-t2->format == 61
+ps-t0 = ref ResourceN
+ps-t1 = ref ResourceL
+ps-t2 = ref ResourceMask
+ps-t3 = ref ResourceA
+elif ps-t0->format == 98 && ps-t1->format == 77 && ps-t2->format == 99
+$alternate_pass = 1
+ps-t0 = ref ResourceN
+ps-t1 = ref ResourceL
+ps-t2 = ref ResourceB
+ps-t3 = ref ResourceMask
+endif
+""").replace('ps-t3 = ref ResourceB\ndrawindexed', """
+ResourcePalette = ref ResourceA
+local $change = ($form == 1 && $color == 0) || ($form == 0 && $color == 1)
+if $change
+ResourcePalette = ref ResourceB
+endif
+if ps-t0->HammingDistance(FilterRuntime) == 0
+ResourcePalette = ref ResourceMask
+endif
+ps-t3 = ref ResourcePalette
+drawindexed""") + """
+[ResourceMask]
+filename = Textures/Mask.dds
+[ResourceN]
+filename = Textures/Mask.dds
+[ResourceL]
+filename = Textures/Mask.dds
+[Present]
+if $standard_detected
+$form = 0
+elif $alternate_detected
+$form = 1
+endif
+""")
+            (ini.parent / 'Textures/Mask.dds').write_bytes(dds(0x8410))
+            with patch.object(library, 'WU', root):
+                options, _, _ = modelcover.wuwa_inputs(mod)
+                _, mesh, source = options[0]
+                for form, expected in ((0, 'resourcea'), (1, 'resourceb')):
+                    values = {'form': form, 'color': 0}
+                    slots = {}
+                    modelcover.draw_batches(source, values, slots)
+                    inputs = bindings.resolve(mod, mesh, source, values, Profile({'form': form}), slots)
+                    self.assertEqual(slots['0 6'][1]['diffuse'], expected)
+                    self.assertEqual(slots['6 6'][1]['diffuse'], expected)
+                    self.assertIn('color', inputs)
+                source = source.replace('$alternate_pass', '$unrelated_pass')
+                bindings.resolve(mod, mesh, source, values, Profile({'form': 1}), slots)
+                self.assertIn('unresolved', slots['0 6'][1])
+                self.assertEqual(bindings.referenced_extras(source, mesh, [Path('Other.dds')]), [])
+
     def test_viewer_labels_follow_ini_order_and_visibility(self):
         import viewer_options as options
         with tempfile.TemporaryDirectory() as tmp:

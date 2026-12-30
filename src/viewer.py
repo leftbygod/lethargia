@@ -265,7 +265,6 @@ class Viewer(ResizeFrame, QDialog):
         self.cancel_job()
         self.form_states[self.form_index] = self.desired.copy()
         self.debounce.stop()
-        self.variants.clear()
         self.restoring = None
         self.form.setEnabled(False)
         self.switch_panel.setEnabled(False)
@@ -273,6 +272,9 @@ class Viewer(ResizeFrame, QDialog):
         self.status.show()
         self.status.raise_()
         self.desired = self.form_states.get(index, {}).copy()
+        self.pending_form = index
+        if not self.dirty and self.restore_variant(self.desired):
+            return
         self.request(self.desired, index)
 
     def start_load(self):
@@ -334,25 +336,8 @@ class Viewer(ResizeFrame, QDialog):
             return
         active = resident_selection(self.metadata, state)
         if active is None:
-            self.restoring = None
-            for candidate in reversed(self.variants.values()):
-                if candidate is self.metadata or candidate['geometry'] != self.metadata['geometry']:
-                    continue
-                visible = resident_selection(candidate, state)
-                if visible is not None:
-                    self.restoring = candidate
-                    break
-            if not self.restoring:
+            if not self.restore_variant(state):
                 self.request(state)
-                return
-            self.generation += 1
-            self.pending = state
-            self.applying = True
-            self.timeout.start(45000)
-            variant = {key: self.restoring[key] for key in ('textures', 'geometry')}
-            variant['parts'] = [dict(p, visible=p['start'] in visible) for p in self.restoring['parts']]
-            highlight = 'true' if self.highlight.isChecked() else 'false'
-            self.page.runJavaScript(f'window.restoreVariant({self.generation}, {json.dumps(variant)}, {highlight})')
             return
         self.generation += 1
         self.pending = state
@@ -360,6 +345,26 @@ class Viewer(ResizeFrame, QDialog):
         self.timeout.start(45000)
         highlight = 'true' if self.highlight.isChecked() else 'false'
         self.page.runJavaScript(f'window.applyVisibility({self.generation}, {json.dumps(active)}, {highlight})')
+
+    def restore_variant(self, state):
+        for candidate in reversed(self.variants.values()):
+            if (candidate is self.metadata or candidate['form_index'] != self.pending_form or
+                    candidate['geometry'] != self.metadata['geometry']):
+                continue
+            visible = resident_selection(candidate, state)
+            if visible is None:
+                continue
+            self.restoring = candidate
+            self.generation += 1
+            self.pending = state
+            self.applying = True
+            self.timeout.start(45000)
+            variant = {key: candidate[key] for key in ('textures', 'geometry')}
+            variant['parts'] = [dict(p, visible=p['start'] in visible) for p in candidate['parts']]
+            highlight = 'true' if self.pending_form == self.form_index and self.highlight.isChecked() else 'false'
+            self.page.runJavaScript(f'window.restoreVariant({self.generation}, {json.dumps(variant)}, {highlight})')
+            return True
+        return False
 
     def request(self, state, form=None):
         self.pending_form = self.form_index if form is None else form
@@ -409,6 +414,7 @@ class Viewer(ResizeFrame, QDialog):
                 self.parent().viewer_cache = (self.key, stamp, data) if data.size() <= 48 * 1024**2 else None
         length = int.from_bytes(bytes(data[:4]), 'little')
         self.metadata = json.loads(bytes(data[4:4+length]))
+        self.metadata['form_index'] = self.pending_form
         count = self.metadata.get('forms', 1)
         if self.form.count() != count:
             self.form.clear()
@@ -509,6 +515,7 @@ class Viewer(ResizeFrame, QDialog):
         self.form.setEnabled(True)
         self.applying = False
         if not self.dirty and (self.assets.data is not None or self.restoring):
+            self.variants.pop(id(self.metadata), None)
             self.variants[id(self.metadata)] = self.metadata
             if len(self.variants) > 4:
                 self.variants.pop(next(iter(self.variants)))
@@ -566,6 +573,7 @@ class Viewer(ResizeFrame, QDialog):
         # can no longer guarantee the GPU texture set used by the next request.
         failed_worker = self.job is not None or (self.view and self.assets.data is None)
         self.cancel_job()
+        self.pending_form = self.form_index
         self.form.setCurrentIndex(self.form_index)
         self.form.setEnabled(True)
         if (failed_worker and self.view and self.reset.isEnabled() and self.pending is not self.state

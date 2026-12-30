@@ -15,6 +15,7 @@ import library
 import modelcover as cover
 import viewer_options
 import viewer_forms as forms
+import viewer_bindings as bindings
 import viewer_rules as rules
 
 MAX_BYTES = 192 * 1024**2
@@ -323,7 +324,10 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
             names = control.get('local', key).split(',')
             values.update(zip(names, map(float, control['states'][state[key]])))
     source = plan['source']
-    values = rules.variables(source, values, set(plan['used']), plan.get('aliases'), plan.get('flags'))
+    if any(values.get(k) != value for k, value in plan.get('material_inputs', {}).items()):
+        return
+    flags = plan.get('flags', {}) | plan.get('material_inputs', {})
+    values = rules.variables(source, values, set(plan['used']), plan.get('aliases'), flags)
     slots, opacity = {}, {}
     cover.draw_batches(source, values, slots, opacity)
     refs = set()
@@ -482,7 +486,10 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
         excluded = {id(mesh) for mesh, _ in alternatives if mesh is not chosen}
         options = [item for item in options if id(item[1]) not in excluded]
         ordered = [item for item in ordered if item[1] is chosen]
-    extras = cover.local_materials(path, options)
+    candidates = cover.local_materials(path, options)
+    extras = {cover.component_id(source): bindings.referenced_extras(
+        source, mesh, candidates.get(cover.component_id(source), ()))
+        for _, mesh, source in options}
     with contextlib.ExitStack() as stack:
         for _, mesh, _ in options:
             if mesh.short:
@@ -498,8 +505,12 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
             selected.update(current.flags)
             source = rules.sibling_bindings(path, mesh, source, selected)
             controls, skipped = switches(path, source, selected, state or {}, current)
+            inputs = {key for control in controls for key in control['key'].split(',')}
+            flags = current.flags.copy()
+            if flags:
+                flags.update({key: selected[key] for key in inputs})
             selected = rules.variables(source, selected, rules.dependencies(source)[1],
-                                       current.aliases, current.flags)
+                                       current.aliases, flags)
             opacity = {}
             body = cover.draw_batches(source, selected, slots, opacity)
             if not body:
@@ -530,12 +541,27 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                 folder = Path(tmp)
                 color = bool(mesh / 'TexCoord.buf')
                 materials = {}
+                if color:
+                    dependencies = bindings.resolve(path, mesh, source, selected, current, slots, options)
+                    ident = cover.component_id(source)
+                    if not current.flags and candidates.get(ident):
+                        extras[ident].extend(bindings.shared_atlases(
+                            path, mesh, source, slots, candidates[ident]))
+                    if plan and dependencies:
+                        plan['material_inputs'] = {k: selected[k] for k in inputs & dependencies}
                 commands = cover.color_inputs(path, mesh, source, body, folder, slots,
                                               selected, partial=True, materials=materials,
                                               extras=extras.get(cover.component_id(source), ())) if color else None
                 if not commands:
                     color = False
                     commands = body
+                elif any('unresolved' in bound for _, bound in slots.values()):
+                    output = []
+                    for line in commands.splitlines():
+                        key = ' '.join(line.split()[:2])
+                        output.append(key + ' 0' if 'unresolved' in slots[key][1] else line)
+                    commands = '\n'.join(output)
+                    skipped = True
                 parts = {tuple(map(int, key.split())): component
                          for key, (component, _) in slots.items()}
                 buffers, commands = cover.attach_mesh(path, mesh, options, selected, commands,
@@ -553,8 +579,8 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                         diffuse = materials[material][0]
                         if not diffuse or not diffuse.stem.lower().endswith('_d'):
                             continue
-                        bindings = slots.get(f'{start} {count}', (None, {}))[1]
-                        for name in bindings.values():
+                        resources = slots.get(f'{start} {count}', (None, {}))[1]
+                        for name in resources.values():
                             light = mesh.refs.get(name)
                             if (light and diffuse.parent == light.parent and
                                     light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
