@@ -183,14 +183,17 @@ def publish(path, folder, name, received, total):
         return path.rename(folder / (uuid.uuid4().hex[:8] + "-" + name))
 
 
-class Transfers(QWidget):
+class Transfers(QDialog):
     def __init__(self, owner, folder):
         super().__init__(owner, Qt.Tool)
         self.owner = owner
         self.folder = folder
         self.setWindowTitle(tr_msg("Загрузки"))
-        self.resize(490, 300)
-        self.rows = area(stack(self, 12))
+        self.resize(480, 246)
+        layout = stack(self, 12, 10)
+        label(layout, tr_msg("Можешь закрыть окно. Загрузки продолжатся. "
+                             "Во вкладке «Загрузки» нажми «Показать загрузки», чтобы открыть окно снова."), "dim", True)
+        self.rows = area(layout)
         self.rows.addStretch()
         self.retries = {}
         self.timer = QTimer(self)
@@ -230,19 +233,28 @@ class Transfer(QFrame):
         self.retry_page = None
         self.profile = None
         self.cancelled = False
-        layout = stack(self, 5, 6)
-        title = label(layout, GAME[game] + "  /  " + shorten(name, 390), "strong")
+        self.setObjectName("disabledCard")
+        layout = stack(self, 12, 8)
+        title = label(layout, GAME[game] + "  /  " + shorten(name, 350), "strong")
         title.setToolTip(name)
         self.progress = QProgressBar()
+        self.progress.setFixedHeight(7)
+        self.progress.setTextVisible(False)
+        self.progress.setStyleSheet(
+            "QProgressBar { border:0; background:#303238; border-radius:3px; }"
+            "QProgressBar::chunk { background:#a5b8ee; border-radius:3px; }")
         layout.addWidget(self.progress)
         self.status = label(layout, "", "dim", True)
         actions = row(layout)
-        self.pause = btn(actions, tr_msg("Пауза"), self.toggle)
+        self.pause = btn(actions, tr_msg("Продолжить"), self.toggle)
+        self.pause.setMinimumWidth(self.pause.sizeHint().width())
         self.stop = btn(actions, tr_msg("Отмена"), self.cancel)
         self.again = btn(actions, tr_msg("Повторить"), self.retry)
         actions.addStretch()
-        self.dismiss = btn(actions, "×", self.deleteLater, "quiet")
-        self.dismiss.setToolTip(tr_msg("Закрыть"))
+        self.dismiss = btn(actions, tr_msg("Убрать из списка"), self.deleteLater, "quiet")
+        self.dismiss.setToolTip(tr_msg("Убрать запись из окна загрузок. Файл останется на диске."))
+        for button in (self.pause, self.stop, self.again, self.dismiss):
+            button.setAutoDefault(False)
 
     def accept(self, request):
         self.cancelled = False
@@ -316,7 +328,8 @@ class Transfer(QFrame):
         else:
             state = tr_msg("Скачивание")
         speed = 0 if paused or interrupted or self.cancelled else self.speed
-        self.status.setText(f"{volume(received)} / {volume(total)}  ·  {volume(speed)}/s  ·  {state}")
+        percent = f"{self.progress.value() // 10}%  ·  " if total > 0 else ""
+        self.status.setText(f"{percent}{volume(received)} / {volume(total)}  ·  {volume(speed)}/s  ·  {state}")
 
     def toggle(self):
         if not self.request:
@@ -393,7 +406,7 @@ class Transfer(QFrame):
                 destination = publish(path, self.window.folder, self.name,
                                       request.receivedBytes(), request.totalBytes())
                 self.progress.setValue(1000)
-                state = tr_msg("Загружено") + "  ·  " + volume(request.receivedBytes())
+                state = tr_msg("Загружено") + "  ·  100%  ·  " + volume(request.receivedBytes())
         except (ValueError, OSError) as error:
             state = str(error)
         finally:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6.17 Alpha
+
+- The downloads window now uses Lethargia's title bar, cards and progress indicators. It shows how to reopen downloads after closing the window.
+- Remove from list clears a finished entry from the window and keeps the file on disk.
+
 ## 0.1.6.15 Alpha
 
 - A separate downloads window shows progress, transfer speed and status for both games. Pause, resume, cancel or retry each transfer.
