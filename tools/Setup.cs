@@ -437,12 +437,12 @@ class Setup : Form
         var replaced = new List<string>();
         try {
             Extract(stage);
-            string marker = Path.Combine("_internal","channel.txt");
-            string channel = File.ReadAllText(Path.Combine(stage,marker)).Trim();
-            if (channel != "Stable" && channel != "Alpha") throw new InvalidDataException(marker);
+            string channelFile = Path.Combine("_internal","channel.txt");
+            string channel = File.ReadAllText(Path.Combine(stage,channelFile)).Trim();
+            if (channel != "Stable" && channel != "Alpha") throw new InvalidDataException(channelFile);
             if (upgrade) {
-                string previous = Path.Combine(root,marker);
-                // Installations predating channels have no marker.
+                string previous = Path.Combine(root,channelFile);
+                // Installations predating channels have no channelFile.
                 if (channel == "Stable" && File.Exists(previous) && File.ReadAllText(previous).Trim() != "Stable")
                     throw new IOException("Alpha requires a local Alpha installer.");
                 if (expected != null && channel != "Stable")
