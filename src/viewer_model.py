@@ -14,6 +14,7 @@ import tempfile
 import library
 import modelcover as cover
 import viewer_options
+import viewer_forms as forms
 import viewer_rules as rules
 
 MAX_BYTES = 192 * 1024**2
@@ -109,20 +110,25 @@ def texture_sizes(materials, draws, quality, geometry_bytes):
     return sizes
 
 
-def switches(path, source, values, state):
+def switches(path, source, values, state, profile=None):
     """Only numeric cycles that affect a draw or a texture in this mesh."""
     from menu_maker import cycles
 
-    direct, used = rules.dependencies(source)
+    profile = profile or forms.Profile()
+    _, used = rules.dependencies(source)
     scope = rules.namespace(source)
     context = rules.context(source, values)
     controls = []
+    display_targets = {name: target for target, name in profile.aliases.items()}
     seen = set()
     unsupported = []
     comments = {}
     authored = viewer_options.parts(path)
     rows = cycles(path, preview=True, unsupported=unsupported, comments=comments)
     skipped = bool(unsupported)
+    for row in forms.counters(source, profile):
+        rows.append(row)
+        comments[row[2]] = '', ''
     for key, states in rules.menu_values(path, source, values, used):
         keys = ('$' + key,)
         rows.append((key.replace('_', ' '), '', keys, states, scope, ''))
@@ -133,8 +139,10 @@ def switches(path, source, values, state):
         if scope and namespace.lower() != scope and not namespace.lower().endswith('.ini'):
             continue
         names = [key[1:] for key in keys]
+        if profile.inactive.intersection(names) or profile.flags.keys() & set(names):
+            continue
         targets = {re.sub(r'_f[12]$', '', key) for key in names}
-        if not targets.intersection(used) or not set(names) <= values.keys():
+        if not (targets | set(names)).intersection(used) or not set(names) <= values.keys():
             skipped = True
             continue
         if not rules.guard(condition, context, scope):
@@ -152,7 +160,8 @@ def switches(path, source, values, state):
             if type(current) is not int or not 0 <= current < len(states):
                 raise ValueError('Switch state')
             values.update(zip(names, map(float, states[current])))
-        display = viewer_options.describe(source, values, names, states, name, comments[keys], authored)
+        display_names = [display_targets.get(key, key) for key in names]
+        display = viewer_options.describe(source, values, display_names, states, name, comments[keys], authored)
         controls.append(dict(key=key, hot=hot, current=current, count=len(states),
                              states=states, **display))
     return controls, skipped
@@ -314,7 +323,7 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
             names = control.get('local', key).split(',')
             values.update(zip(names, map(float, control['states'][state[key]])))
     source = plan['source']
-    values = rules.variables(source, values, set(plan['used']))
+    values = rules.variables(source, values, set(plan['used']), plan.get('aliases'), plan.get('flags'))
     slots, opacity = {}, {}
     cover.draw_batches(source, values, slots, opacity)
     refs = set()
@@ -461,19 +470,36 @@ def attach_linked(path, mesh, source, options, values, state, paired, folder, co
     return paired, commands
 
 
-def prepare(path, quality=4096, state=None, known=None, revision='', live=False, geometry='', stream=False):
+def prepare(path, quality=4096, state=None, known=None, revision='', live=False, geometry='', stream=False, form=0):
     options, values, _ = cover.wuwa_inputs(path)
+    ordered = cover.ordered_meshes(options)
+    alternatives = forms.alternatives(ordered)
+    profile = None
+    if alternatives:
+        if not 0 <= form < len(alternatives):
+            raise ValueError('Form')
+        chosen, profile = alternatives[form]
+        excluded = {id(mesh) for mesh, _ in alternatives if mesh is not chosen}
+        options = [item for item in options if id(item[1]) not in excluded]
+        ordered = [item for item in ordered if item[1] is chosen]
     extras = cover.local_materials(path, options)
     with contextlib.ExitStack() as stack:
         for _, mesh, _ in options:
             if mesh.short:
                 mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
-        for _, mesh, source in cover.ordered_meshes(options):
+        for _, mesh, source in ordered:
             slots = {}
             selected = rules.local_values(source, values)
+            profiles = forms.banks(source, selected) if not alternatives else []
+            count_forms = len(alternatives or profiles) or 1
+            if not 0 <= form < count_forms:
+                continue
+            current = profile or (profiles[form] if profiles else forms.Profile())
+            selected.update(current.flags)
             source = rules.sibling_bindings(path, mesh, source, selected)
-            controls, skipped = switches(path, source, selected, state or {})
-            selected = rules.variables(source, selected, rules.dependencies(source)[1])
+            controls, skipped = switches(path, source, selected, state or {}, current)
+            selected = rules.variables(source, selected, rules.dependencies(source)[1],
+                                       current.aliases, current.flags)
             opacity = {}
             body = cover.draw_batches(source, selected, slots, opacity)
             if not body:
@@ -491,6 +517,8 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                 body = '\n'.join(slots)
                 plan = manifest(source, selected, controls, slots, opacity, active)
                 if plan is not None:
+                    if count_forms > 1:
+                        plan.update(aliases=current.aliases, flags=current.flags)
                     files = [f for f in library.inis(path)]
                     files.extend(mesh.images)
                     files.extend(mesh.buffers.values())
@@ -534,14 +562,14 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                                 break
                     return pack(buffers, commands, parts, materials, color, quality,
                                 opacity, masks, controls, skipped, known or {}, revision,
-                                plan, geometry, mesh.parent, stream)
+                                plan, geometry, mesh.parent, stream, count_forms)
                 except (ValueError, struct.error):
                     continue
     raise ValueError('No usable WWMI mesh')
 
 
 def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
-         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False):
+         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False, count_forms=1):
     positions = (buffers / 'Position.buf').read_bytes()
     vertices = len(positions) // 12
     indices = array.array('I', (buffers / 'Index.buf').read_bytes())
@@ -643,7 +671,7 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
     header = json.dumps(dict(vertices=vertices, uv=color, indices=len(selected),
                              parts=draws, textures=textures, controls=controls,
                              skipped=skipped, geometry=geometry_key, delta=geometry == geometry_key,
-                             plan=plan), separators=(',', ':')).encode()
+                             plan=plan, forms=count_forms), separators=(',', ':')).encode()
     if len(header) + 8 + sum(map(len, blocks)) > MAX_BYTES:
         raise ValueError('Model size')
     chunks = [struct.pack('<I', len(header)), header, bytes(-len(header) % 4), *blocks]
@@ -652,7 +680,9 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
     return chunks if stream else b''.join(chunks)
 
 
-def load(path, cached='', quality=4096, state=None, known=(), live=False, geometry='', stream=False):
+def load(path, cached='', quality=4096, state=None, known=(), live=False, geometry='', stream=False, form=0):
+    if type(form) is not int or not 0 <= form < 8:
+        raise ValueError('Form')
     if quality not in (1024, 2048, 4096):
         raise ValueError('Texture quality')
     library.safe(path, library.WU)
@@ -665,11 +695,14 @@ def load(path, cached='', quality=4096, state=None, known=(), live=False, geomet
         return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}:{stamp}'.encode()).hexdigest()
 
     revision = fingerprint()
-    stamp = hashlib.sha256((revision + str(live) + json.dumps(state or {}, sort_keys=True)).encode()).hexdigest()
+    variant = json.dumps([form, state or {}], sort_keys=True)
+    stamp = hashlib.sha256((revision + str(live) + variant).encode()).hexdigest()
     if not isinstance(known, dict):
         known = dict.fromkeys(known)
-    payload = b'' if stamp == cached else prepare(path, quality, state, known, revision, live, geometry, stream)
-    if payload and fingerprint() != revision:
+    if stamp == cached:
+        return stamp, b''
+    payload = prepare(path, quality, state, known, revision, live, geometry, stream, form)
+    if fingerprint() != revision:
         raise ValueError('Model changed')
     return stamp, payload
 
@@ -678,7 +711,7 @@ def run():
     request = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
     stamp, data = load(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]),
                        request.get('state'), request.get('known', ()),
-                       request.get('live', False), request.get('geometry', ''), stream=True)
+                       request.get('live', False), request.get('geometry', ''), stream=True, form=request.get('form', 0))
     # PyInstaller's windowed executable has no sys.stdout, but QProcess supplies
     # a pipe as the Windows standard output handle.
     if sys.stdout is None:

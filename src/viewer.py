@@ -158,6 +158,8 @@ class Viewer(ResizeFrame, QDialog):
         self.job = None
         layout = stack(self, 12, 8)
         self.state = {}
+        self.form_index = 0
+        self.form_states = {}
         self.controls = []
         self.known = {}
         self.shortcuts = []
@@ -209,6 +211,11 @@ class Viewer(ResizeFrame, QDialog):
         self.highlight.hide()
         label(actions, tr_msg('ЛКМ — вращение   ·   Колесо — масштаб   ·   ПКМ — перемещение'),
               'dim', True, 1)
+        self.form = VariantCombo()
+        self.form.setToolTip(tr_msg('Форма персонажа'))
+        self.form.activated.connect(self.change_form)
+        self.form.hide()
+        actions.addWidget(self.form)
         self.quality = VariantCombo()
         self.quality.addItems(['1K', '2K', '4K'])
         self.quality.setFixedWidth(78)
@@ -244,12 +251,33 @@ class Viewer(ResizeFrame, QDialog):
     def invalidate(self, path):
         self.dirty = True
         self.variants.clear()
-        if self.view and self.reset.isEnabled() and not self.applying:
+        if self.form.isEnabled() and self.view and self.reset.isEnabled() and not self.applying:
             self.cancel_job()
             self.timeout.start(45000)
             self.debounce.start(250)
 
+    def change_form(self, index):
+        if index == self.form_index:
+            return
+        if not self.view or self.applying or not self.reset.isEnabled():
+            self.form.setCurrentIndex(self.form_index)
+            return
+        self.cancel_job()
+        self.form_states[self.form_index] = self.desired.copy()
+        self.debounce.stop()
+        self.variants.clear()
+        self.restoring = None
+        self.form.setEnabled(False)
+        self.switch_panel.setEnabled(False)
+        self.status.setText(tr_msg('Подготовка модели…'))
+        self.status.show()
+        self.status.raise_()
+        self.desired = self.form_states.get(index, {}).copy()
+        self.request(self.desired, index)
+
     def start_load(self):
+        self.form.setEnabled(False)
+        self.form.setCurrentIndex(self.form_index)
         self.debounce.stop()
         self.variants.clear()
         self.restoring = None
@@ -283,7 +311,7 @@ class Viewer(ResizeFrame, QDialog):
             self.page.runJavaScript('window.clearHighlight()')
 
     def select(self, index, value):
-        if not self.view or not self.reset.isEnabled():
+        if not self.view or not self.reset.isEnabled() or not self.form.isEnabled():
             return
         control = self.controls[index]
         self.desired[control['key']] = value
@@ -333,7 +361,8 @@ class Viewer(ResizeFrame, QDialog):
         highlight = 'true' if self.highlight.isChecked() else 'false'
         self.page.runJavaScript(f'window.applyVisibility({self.generation}, {json.dumps(active)}, {highlight})')
 
-    def request(self, state):
+    def request(self, state, form=None):
+        self.pending_form = self.form_index if form is None else form
         self.generation += 1
         self.pending = state
         self.timeout.start(45000)
@@ -341,7 +370,7 @@ class Viewer(ResizeFrame, QDialog):
         owner.viewer_quality = self.quality.currentIndex()
         quality = (1024, 2048, 4096)[owner.viewer_quality]
         cache = getattr(owner, 'viewer_cache', None)
-        self.cached = cache if not state and cache and cache[0] == self.key else None
+        self.cached = cache if not self.view and not state and cache and cache[0] == self.key else None
         self.job = QProcess(QApplication.instance())
         self.job.finished.connect(self.prepared)
         self.job.finished.connect(self.job.deleteLater)
@@ -349,7 +378,7 @@ class Viewer(ResizeFrame, QDialog):
         args = [] if getattr(sys, 'frozen', False) else [str(Path(__file__).with_name('hub.py'))]
         cached_stamp = self.cached[1] if self.cached else '-'
         geometry = self.metadata['geometry'] if self.view else ''
-        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry),
+        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry, form=self.pending_form),
                              separators=(',', ':'))
         self.job.start(sys.executable, args + ['--viewer-model', str(self.path), cached_stamp,
                                                str(quality), request])
@@ -376,10 +405,17 @@ class Viewer(ResizeFrame, QDialog):
             data = self.cached[2]
         else:
             data.remove(0, 64)
-            if not self.pending:
+            if not self.view and not self.pending:
                 self.parent().viewer_cache = (self.key, stamp, data) if data.size() <= 48 * 1024**2 else None
         length = int.from_bytes(bytes(data[:4]), 'little')
         self.metadata = json.loads(bytes(data[4:4+length]))
+        count = self.metadata.get('forms', 1)
+        if self.form.count() != count:
+            self.form.clear()
+            if count > 1:
+                self.form.addItems([tr_msg('Форма {number}', number=i+1) for i in range(count)])
+        self.form.setCurrentIndex(self.pending_form)
+        self.form.setVisible(count > 1)
         plan = self.metadata.get('plan')
         if plan:
             files = plan['files']
@@ -391,7 +427,7 @@ class Viewer(ResizeFrame, QDialog):
             self.applying = True
             self.assets.path = f'/model-{self.generation}.bin'
             self.assets.data = data
-            highlight = 'true' if self.highlight.isChecked() else 'false'
+            highlight = 'true' if self.pending_form == self.form_index and self.highlight.isChecked() else 'false'
             self.page.runJavaScript(f'window.updateModel({self.generation}, {highlight})')
             return
         self.set_controls()
@@ -469,6 +505,8 @@ class Viewer(ResizeFrame, QDialog):
     def finish_load(self):
         self.timeout.stop()
         self.state = self.pending
+        self.form_index = self.pending_form
+        self.form.setEnabled(True)
         self.applying = False
         if not self.dirty and (self.assets.data is not None or self.restoring):
             self.variants[id(self.metadata)] = self.metadata
@@ -493,7 +531,7 @@ class Viewer(ResizeFrame, QDialog):
         if message == f'miss {self.generation}' and self.timeout.isActive():
             self.restoring = None
             self.applying = False
-            self.request(self.desired.copy())
+            self.request(self.desired.copy(), self.pending_form)
         elif message == f'updated {self.generation}' and self.timeout.isActive():
             if self.restoring:
                 self.metadata = self.restoring
@@ -528,8 +566,11 @@ class Viewer(ResizeFrame, QDialog):
         # can no longer guarantee the GPU texture set used by the next request.
         failed_worker = self.job is not None or (self.view and self.assets.data is None)
         self.cancel_job()
+        self.form.setCurrentIndex(self.form_index)
+        self.form.setEnabled(True)
         if (failed_worker and self.view and self.reset.isEnabled() and self.pending is not self.state
                 and not isinstance(message, str)):
+            self.status.hide()
             self.switch_panel.setEnabled(True)
             self.desired = self.state.copy()
             for control in self.controls:
@@ -537,6 +578,7 @@ class Viewer(ResizeFrame, QDialog):
             self.notice.setText(tr_msg('Не удалось показать этот вариант.'))
             return
         self.reset.setEnabled(False)
+        self.form.hide()
         self.discard()
         self.switch_panel.hide()
         self.panel_button.hide()

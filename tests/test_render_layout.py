@@ -1,5 +1,6 @@
 """Install and render an original two-material test mesh in a disposable library."""
 import json
+import re
 import struct
 import tempfile
 import unittest
@@ -147,6 +148,83 @@ $style = 0,1,2
                 self.assertEqual(len(hidden['parts']), 1)
                 self.assertNotEqual(hidden['textures'][0]['key'], default['textures'][0]['key'])
                 self.assertEqual(ini.read_bytes(), original)
+
+    def test_viewer_form_banks_and_mesh_alternatives(self):
+        import viewer_model as viewer
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, False)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            ini = next(mod.rglob('starter.ini'))
+            original = ini.read_text()
+            with patch.object(library, 'WU', root):
+                def header(form, **kwargs):
+                    stamp, data = viewer.load(mod, quality=1024, live=True, form=form, **kwargs)
+                    size = struct.unpack_from('<I', data)[0]
+                    return stamp, json.loads(data[4:4+size])
+
+                self.assertEqual(header(0)[1]['forms'], 1)
+                ini.write_text(original.replace('drawindexed = 6, 6, 0',
+                                               'if $coat == 1\ndrawindexed = 6, 6, 0\nendif') + """
+[Constants]
+global $bank = 1
+global $coat_f1 = 1
+global $coat_f2 = 0
+global $color_f1 = 0
+global $color_f2 = 1
+[CommandListSelect]
+if $bank == 2
+$coat = $coat_f2
+$color = $color_f2
+else
+$coat = $coat_f1
+$color = $color_f1
+endif
+[KeyCoat1]
+key = A
+type = cycle
+condition = $bank == 1
+$coat_f1 = 0,1
+[KeyCoat2]
+key = A
+type = cycle
+condition = $bank == 2
+$coat_f2 = 0,1
+[TextureOverrideColor]
+if $color == 1
+this = ResourceA
+endif
+""")
+                stamp, first = header(0)
+                other, second = header(1, cached=stamp, geometry=first['geometry'])
+                self.assertNotEqual(stamp, other)
+                self.assertEqual(first['forms'], 2)
+                self.assertTrue(second['delta'])
+                self.assertEqual([x['key'] for x in first['controls']], ['coat_f1'])
+                self.assertEqual([x['key'] for x in second['controls']], ['coat_f2'])
+                self.assertEqual(viewer.resident_selection(first, {'coat_f1': 0}), [0])
+                self.assertEqual(viewer.resident_selection(second, {}), [0])
+                self.assertEqual(header(1, state={'coat_f2': 1})[1]['plan']['active'],
+                                 ['0 6', '6 6'])
+
+                # A shared external selector gates two distinct whole bodies.
+                for i, folder in enumerate([ini.parent, mod / 'alternate']):
+                    if i:
+                        with zipfile.ZipFile(archive) as source:
+                            source.extractall(folder)
+                        folder = next(folder.rglob('starter.ini')).parent
+                    text = original.replace('[TextureOverrideComponent0]',
+                                            f'[TextureOverrideComponent0]\nhash = abcdef0{i}')
+                    text = re.sub(r'(?m)^drawindexed.*$', lambda match:
+                                  f'if $\\shared\\mode == {i}\n{match[0]}\nendif', text)
+                    (folder / 'starter.ini').write_text(text)
+                one, two = header(0)[1], header(1)[1]
+                self.assertEqual(one['forms'], 2)
+                self.assertNotEqual(one['geometry'], two['geometry'])
+                self.assertEqual(len(two['parts']), 2)
 
     def test_viewer_labels_follow_ini_order_and_visibility(self):
         import viewer_options as options

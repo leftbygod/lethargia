@@ -601,6 +601,8 @@ MESSAGES = {
  "Вкл": "On",
  "Выкл": "Off",
  "Переключатели": "Toggles",
+ "Форма персонажа": "Character form",
+ "Форма {number}": "Form {number}",
  "Только в 3D": "3D preview only",
  "Часть переключателей зависит от игры или не поддерживается.": "Some toggles depend on the game or are unsupported.",
  "Смена варианта…": "Switching variant…",

@@ -103,7 +103,7 @@ def dependencies(source):
     return direct, used
 
 
-def variables(source, values, used):
+def variables(source, values, used, aliases=None, flags=None):
     """Resolve unambiguous aliases and numeric boolean assignments in dependency order."""
     result = cover.derived_values(source, values)
     definitions = defaultdict(set)
@@ -114,6 +114,12 @@ def variables(source, values, used):
     for name, test, yes, no in conditional_values(source):
         if name in used:
             conditional[name].append((test, yes, no))
+    for key in flags or {}:
+        definitions.pop(key, None)
+        conditional.pop(key, None)
+        result[key] = flags[key]
+    for key, name in (aliases or {}).items():
+        definitions[key] = {'$' + name}
     for _ in range(12):
         changed = False
         for key, branches in conditional.items():
