@@ -15,7 +15,7 @@
 </p>
 
 > [!WARNING]
-> **Download and use Lethargia at your own risk.** This is my personal hobby project. AI generated all of the code. Bugs may break your mod setup or cause data loss. Back up your mods and settings before trying it.
+> **Download and use Lethargia at your own risk.** This is my personal hobby project. AI generated all of the code. Bugs may break your mod setup (the chance is quite small, but it’s still important to keep this in mind). Back up your mods and settings before trying it.
 >
 > I only work on Lethargia when I need to, so updates will be rare and some bugs may never be fixed. I have no plans to distribute future builds outside GitHub.
 
