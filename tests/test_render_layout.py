@@ -292,6 +292,150 @@ endif
                 self.assertIn('unresolved', slots['0 6'][1])
                 self.assertEqual(bindings.referenced_extras(source, mesh, [Path('Other.dds')]), [])
 
+    def test_viewer_hash_forms_require_paired_color_bindings(self):
+        import viewer_model as viewer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, False)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            ini = next(mod.rglob('starter.ini'))
+            layout = """
+[Constants]
+global $object_guid = 12
+[TextureOverrideComponent0]
+hash = 12345678
+match_first_index = 0
+match_index_count = 12
+"""
+            filters = """
+[FilterOne]
+match_format = BC7_UNORM_SRGB
+match_dhash = 1111111111111111
+[FilterTwo]
+match_format = BC7_UNORM_SRGB
+match_dhash = 2222222222222222
+"""
+            ini.write_text(ini.read_text().replace('[TextureOverrideComponent0]', layout)
+                           .replace('ps-t3 = ref ResourceA', """
+ps-t[FilterOne] = ref ResourceA
+ps-t[FilterTwo] = ref ResourceB
+""") + filters)
+            sibling = root / 'evidence'
+            sibling.mkdir()
+            metadata = sibling / 'mod.ini'
+            evidence = layout + """
+if ps-t3->HammingDistance(FilterOne) == 0
+$variant = 1
+elif ps-t3->HammingDistance(FilterTwo) == 0
+$variant = 2
+endif
+""" + filters
+            with patch.object(library, 'WU', root):
+                def header(form=0, cached=''):
+                    stamp, data = viewer.load(mod, cached, quality=1024, live=True, form=form)
+                    size = struct.unpack_from('<I', data)[0]
+                    return stamp, json.loads(data[4:4+size])
+                stamp, original = header()
+                self.assertEqual(original['forms'], 1)
+                metadata.write_text(evidence.replace('12345678', '87654321'))
+                self.assertEqual(header()[1]['forms'], 1)
+                metadata.write_text(evidence)
+                first, second = header(cached=stamp)[1], header(1)[1]
+                self.assertEqual(first['forms'], 2)
+                self.assertNotEqual(first['parts'][0]['material'], first['parts'][1]['material'])
+                self.assertEqual(second['parts'][0]['material'], second['parts'][1]['material'])
+                ini.write_text(ini.read_text().replace(
+                    'match_format = BC7_UNORM_SRGB\nmatch_dhash = 222', 'match_format = BC7_UNORM\nmatch_dhash = 222'))
+                self.assertEqual(header()[1]['forms'], 1)
+
+    def test_viewer_unscoped_accessory_uses_only_its_reachable_key(self):
+        import viewer_model as viewer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive = root / 'model.zip'
+            pack(archive, False)
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(root / 'mod')
+            mod = root / 'mod'
+            ini = next(mod.rglob('starter.ini'))
+            primary = ini.parent
+            data = ini.read_text().replace('[TextureOverrideComponent0]', """
+[Constants]
+global $object_guid = 12
+[TextureOverrideComponent0]
+hash = 12345678
+match_first_index = 0
+match_index_count = 6
+""").replace('[TextureOverrideComponent1]', """
+[TextureOverrideComponent1]
+hash = 12345678
+match_first_index = 6
+match_index_count = 3
+[TextureOverrideComponent2]
+hash = 12345678
+match_first_index = 9
+match_index_count = 3
+""")
+            mod = primary
+            ini.write_text(data)
+            for name in ('Position.buf', 'TexCoord.buf'):
+                buf = mod / 'Meshes' / name
+                buf.write_bytes(buf.read_bytes() * 3)
+            child = mod / 'detail'
+            (child / 'Meshes').mkdir(parents=True)
+            (child / 'Textures').mkdir()
+            (child / 'Textures/One.dds').write_bytes(dds(0xcba5))
+            (child / 'Meshes/Index.buf').write_bytes(struct.pack('<III', 0, 1, 2))
+            (child / 'Meshes/TexCoord.buf').write_bytes(struct.pack('<ee12x', .5, .5) * 3)
+            pos = child / 'Meshes/Position.buf'
+            pos.write_bytes(struct.pack('<9f', -1, 0, 115, -1, 1, 115, -1, 0, 116))
+            (child / 'mod.ini').write_text("""
+[Constants]
+global $object_guid = 3
+global persist $part = 1
+global persist $unused = 0
+[KeyPart]
+key = A
+type = cycle
+$part = 0,1
+[KeyUnused]
+key = B
+type = cycle
+$unused = 0,1
+[TextureOverrideComponent0]
+hash = 23456789
+match_first_index = 0
+match_index_count = 3
+ps-t3 = ref ResourceA
+if $part == 1
+drawindexed = 3, 0, 0
+endif
+[ResourceA]
+filename = Textures/One.dds
+[ResourcePositionBuffer]
+filename = Meshes/Position.buf
+[ResourceIndexBuffer]
+filename = Meshes/Index.buf
+[ResourceTexCoordBuffer]
+filename = Meshes/TexCoord.buf
+""")
+            with patch.object(library, 'WU', root):
+                def header():
+                    _, data = viewer.load(mod, quality=1024, live=True)
+                    size = struct.unpack_from('<I', data)[0]
+                    return json.loads(data[4:4+size])
+                model = header()
+                self.assertEqual([x['local'] for x in model['controls']], ['part'])
+                self.assertEqual(viewer.resident_selection(model, {}), [0, 6, 12])
+                self.assertEqual(viewer.resident_selection(model, {'detail/Meshes:part': 0}), [0, 6])
+                pos.write_bytes(struct.pack('<9f', 60, 0, 115, 61, 1, 115, 60, 0, 116))
+                self.assertEqual(header()['controls'], [])
+
     def test_viewer_labels_follow_ini_order_and_visibility(self):
         import viewer_options as options
         with tempfile.TemporaryDirectory() as tmp:

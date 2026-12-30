@@ -601,6 +601,7 @@ MESSAGES = {
  "Вкл": "On",
  "Выкл": "Off",
  "Переключатели": "Toggles",
+ "У форм разные текстуры только для части модели.": "Only part of the model has different textures for each form.",
  "Форма персонажа": "Character form",
  "Форма {number}": "Form {number}",
  "Только в 3D": "3D preview only",

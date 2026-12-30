@@ -1,5 +1,6 @@
 """Resolve form alternatives within one mod, using only declarative INI data."""
 import array
+import itertools
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -14,6 +15,8 @@ class Profile:
     flags: dict = field(default_factory=dict)
     aliases: dict = field(default_factory=dict)
     inactive: set = field(default_factory=set)
+    materials: dict = field(default_factory=dict)
+    partial: bool = False
 
 
 def banks(source, values):
@@ -152,3 +155,119 @@ def alternatives(options):
         else:
             return [(mesh, Profile({key: value})) for value, (mesh, _, key) in sorted(group.items())]
     return []
+
+
+def object_layout(source):
+    guid = re.search(r'(?m)^[ \t]*global\s+\$object_guid\s*=\s*(\d+)\b', source)
+    ident = cover.component_id(source)
+    if not guid or not ident:
+        return
+    components = {}
+    for comp, body in re.findall(r'(?ms)^[ \t]*\[textureoverridecomponent(\d+)\]'
+                                 r'([^\n]*\n.*?)(?=^[ \t]*\[|\Z)', source):
+        index = re.search(r'(?m)^\s*match_first_index\s*=\s*(\d+)', body)
+        count = re.search(r'(?m)^\s*match_index_count\s*=\s*(\d+)', body)
+        if index and count:
+            components[comp] = (index[1], count[1])
+    if components:
+        return ident, guid[1], components
+
+
+def diffuse_filters(source):
+    """Only original sRGB hash declarations. Exclude masks and non-colour passes."""
+    result = {}
+    for name, body in re.findall(r'(?ms)^[ \t]*\[(filter\w+)\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)', source):
+        if re.search(r'(?:lod\d*|mask|cutout|normal|lightmap|effect|_fx|_n_|_l_)', name):
+            continue
+        match = re.search(r'(?m)^\s*match_dhash\s*=\s*([a-f0-9]{16})\b', body)
+        if match and re.search(r'(?m)^\s*match_format\s*=\s*\w+_srgb\b', body):
+            result[name] = match[1]
+    return result
+
+
+def hash_roles(source, local=False):
+    """Map original filter IDs to a form only when the two branches agree."""
+    filters = diffuse_filters(source)
+    roles = defaultdict(set)
+    for comp, body in re.findall(r'(?ms)^[ \t]*\[textureoverridecomponent(\d+)\]'
+                                 r'([^\n]*\n.*?)(?=^[ \t]*\[|\Z)', source):
+        tests = defaultdict(dict)
+        for condition, target, value in re.findall(
+                r'(?m)^[ \t]*(?:if|elif|else if)\s+([^\n;]*hammingdistance[^\n;]*)\s*\n'
+                r'[ \t]*\$(\w+)\s*=\s*([12])\b', body):
+            for name in re.findall(r'->hammingdistance\((filter\w+)\)\s*==\s*0\b', condition):
+                if name in filters:
+                    tests[target][name] = int(value) - 1
+        if local:
+            # Standalone exports can name their two bound form filters directly.
+            names = re.findall(r'ps-t\[(filter\w+)\]\s*=\s*ref\s+resource', body)
+            for name in names:
+                pair = re.fullmatch(r'(filter\w+?)(form[12]|first|second)(?:hd\d+)?', name)
+                if pair and name in filters:
+                    tests[pair[1]][name] = int(pair[2] in ('form2', 'second'))
+        for group in tests.values():
+            if set(group.values()) != {0, 1}:
+                continue
+            for name, index in group.items():
+                roles[comp, filters[name]].add(index)
+    return roles
+
+
+def metadata_files(path):
+    """Only inspect INI metadata, never sibling geometry or DDS files."""
+    for sibling in library.dirs(path.parent)[:32]:
+        if sibling == path:
+            continue
+        for ini in itertools.islice(library.inis(sibling), 16):
+            if ini.stat().st_size <= 1_500_000:
+                yield ini
+
+
+def hash_profiles(path, mesh, source, slots):
+    """Resolve colour pairs from the selected mod. Other INIs only identify the
+    native hash, and only for the same object and original draw layout."""
+    filters = diffuse_filters(source)
+    if len(filters) < 2:
+        return []
+    used = {(comp, key, value) for comp, bound in slots.values()
+            for key, value in bound.items() if key in filters and value in mesh.refs}
+    components = defaultdict(set)
+    for comp, key, _ in used:
+        components[comp].add(filters[key])
+    if not any(len(hashes) >= 2 for hashes in components.values()):
+        return []
+    roles = hash_roles(source, local=True)
+    layout = object_layout(source)
+    if layout:
+        for ini in metadata_files(path):
+            library.safe(ini, path.parent)
+            text = library.read(ini).lower()
+            if cover.component_id(text) != layout[0] or object_layout(text) != layout:
+                continue
+            for key, values in hash_roles(text).items():
+                roles[key].update(values)
+    pairs = defaultdict(lambda: defaultdict(set))
+    for comp, key, name in used:
+        matches = roles.get((comp, filters[key]))
+        if matches and len(matches) == 1:
+            pairs[comp][next(iter(matches))].add(name)
+    profiles = [Profile(), Profile()]
+    for comp, group in pairs.items():
+        if set(group) != {0, 1} or any(len(names) != 1 for names in group.values()):
+            continue
+        names = [next(iter(group[i])) for i in range(2)]
+        if mesh.refs[names[0]] == mesh.refs[names[1]]:
+            continue
+        for name in names:
+            file = mesh.refs[name]
+            record = cover.dds_record(file, path)
+            if not record or cover.classify_map(cover.decode_map(file, record, 64)) != 'base':
+                break
+        else:
+            for index in range(2):
+                profiles[index].materials[comp] = names[index]
+    if not profiles[0].materials:
+        return []
+    for profile in profiles:
+        profile.partial = bool(pairs.keys() - profile.materials.keys())
+    return profiles

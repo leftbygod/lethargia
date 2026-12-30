@@ -111,7 +111,7 @@ def texture_sizes(materials, draws, quality, geometry_bytes):
     return sizes
 
 
-def switches(path, source, values, state, profile=None):
+def switches(path, source, values, state, profile=None, origin=None):
     """Only numeric cycles that affect a draw or a texture in this mesh."""
     from menu_maker import cycles
 
@@ -126,6 +126,8 @@ def switches(path, source, values, state, profile=None):
     comments = {}
     authored = viewer_options.parts(path)
     rows = cycles(path, preview=True, unsupported=unsupported, comments=comments)
+    if origin is not None and not scope:
+        rows = [row for row in rows if Path(row[4]).parent == origin.relative_to(path)]
     skipped = bool(unsupported)
     for row in forms.counters(source, profile):
         rows.append(row)
@@ -163,6 +165,8 @@ def switches(path, source, values, state, profile=None):
             values.update(zip(names, map(float, states[current])))
         display_names = [display_targets.get(key, key) for key in names]
         display = viewer_options.describe(source, values, display_names, states, name, comments[keys], authored)
+        if display['name'] == name and re.fullmatch(r'swapvar_toggle_\d+', key):
+            display['name'] = viewer_options.key_hint(path, hot) or name
         controls.append(dict(key=key, hot=hot, current=current, count=len(states),
                              states=states, **display))
     return controls, skipped
@@ -368,23 +372,73 @@ def resident_selection(metadata, state):
     return active
 
 
+def accessory_contact(primary, child):
+    """Prove a small unscoped mesh sits on this body's surface in bind pose."""
+    def points(mesh):
+        data = array.array('f', (mesh / 'Position.buf').read_bytes())
+        return list(zip(data[::3], data[1::3], data[2::3]))
+
+    body, detail = points(primary), points(child)
+    if not body or not detail or not all(math.isfinite(x) for pts in (body, detail) for p in pts for x in p):
+        return False
+    lo, hi = min(p[2] for p in body), max(p[2] for p in body)
+    height = hi - lo
+    low, high = min(p[2] for p in detail), max(p[2] for p in detail)
+    if height < 90 or low < lo or high > hi + height * .15 or high - low > height * .4:
+        return False
+    radius = height * .015
+    grid = {}
+    for point in body:
+        if low - radius <= point[2] <= high + radius:
+            cell = tuple(math.floor(n / radius) for n in point)
+            grid.setdefault(cell, []).append(point)
+    sample = detail[::max(1, len(detail) // 1024)]
+    contacts = 0
+    for point in sample:
+        x, y, z = (math.floor(n / radius) for n in point)
+        if any(math.dist(point, other) <= radius
+               for i in range(x-1, x+2) for j in range(y-1, y+2) for k in range(z-1, z+2)
+               for other in grid.get((i, j, k), ())):
+            contacts += 1
+    return contacts >= len(sample) * .25
+
+
+def anonymous_attachment(path, primary, source, mesh, text):
+    if primary.parent != path or mesh.parent == path or not mesh.parent.is_relative_to(path):
+        return False
+    if rules.namespace(text) or 'managed_slot_id' in text or 'managed_slot_id' in source:
+        return False
+    layouts = [forms.object_layout(s) for s in (source, text)]
+    if not all(layouts) or layouts[0][1] == layouts[1][1]:
+        return False
+    for layout in layouts:
+        if int(layout[1]) != sum(int(item[1]) for item in layout[2].values()):
+            return False
+    if len(layouts[0][2]) < 3 or len(layouts[1][2]) > 2:
+        return False
+    if not mesh.refs or not re.search(r'(?m)^[ \t]*\[key\w+\]', text):
+        return False
+    return accessory_contact(primary, mesh)
+
+
 def linked_parts(path, options, primary, source, values):
-    """Only accept smaller, independently scoped attachments that explicitly
-    reference a declaration in the body and share its managed slot."""
+    """Require a scoped link or a verified, physically attached local object."""
     scope = rules.namespace(source)
-    if not scope or not (primary / 'TexCoord.buf'):
+    if not (primary / 'TexCoord.buf'):
         return
     slot = values.get('managed_slot_id')
-    if slot is None:
-        return
     declarations = set(re.findall(r'(?m)^[ \t]*\[commandlist(\w+)\]', source))
     size = (primary / 'Position.buf').stat().st_size
     for length, mesh, text in options:
         if mesh is primary or length > size * .25 or not (mesh / 'TexCoord.buf'):
             continue
-        if cover.component_id(text) == cover.component_id(source):
+        if not cover.component_id(text) or cover.component_id(text) == cover.component_id(source):
             continue
-        if not re.search(r'(?m)^[ \t]*global\s+\$managed_slot_id\s*=', text):
+        if not scope:
+            if anonymous_attachment(path, primary, source, mesh, text):
+                yield mesh, text, rules.local_values(text, {})
+            continue
+        if slot is None or not re.search(r'(?m)^[ \t]*global\s+\$managed_slot_id\s*=', text):
             continue
         local = rules.local_values(text, values)
         if local.get('managed_slot_id') != slot:
@@ -403,14 +457,16 @@ def linked_parts(path, options, primary, source, values):
         yield mesh, text, local
 
 
-def attach_linked(path, mesh, source, options, values, state, paired, folder, commands,
+def attach_linked(path, linked, state, paired, folder, commands,
                   parts, materials, opacity, controls, plan):
     """Join verified draw ranges with separate index and material namespaces."""
-    for child, text, local in linked_parts(path, options, mesh, source, values):
+    for child, text, local in linked:
         scope = rules.namespace(text) or child.relative_to(path).as_posix()
         prefix = scope + ':'
         changes = {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
-        child_controls, _ = switches(path, text, local, changes)
+        child_controls, _ = switches(path, text, local, changes, origin=child.parent)
+        if not rules.namespace(text) and not child_controls:
+            continue
         local = rules.variables(text, local, rules.dependencies(text)[1])
         slots, fades = {}, {}
         cover.draw_batches(text, local, slots, fades)
@@ -498,13 +554,12 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
             slots = {}
             selected = rules.local_values(source, values)
             profiles = forms.banks(source, selected) if not alternatives else []
-            count_forms = len(alternatives or profiles) or 1
-            if not 0 <= form < count_forms:
+            if profiles and form >= len(profiles):
                 continue
             current = profile or (profiles[form] if profiles else forms.Profile())
             selected.update(current.flags)
             source = rules.sibling_bindings(path, mesh, source, selected)
-            controls, skipped = switches(path, source, selected, state or {}, current)
+            controls, skipped = switches(path, source, selected, state or {}, current, mesh.parent)
             inputs = {key for control in controls for key in control['key'].split(',')}
             flags = current.flags.copy()
             if flags:
@@ -515,9 +570,17 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
             body = cover.draw_batches(source, selected, slots, opacity)
             if not body:
                 continue
+            if not alternatives and not profiles:
+                profiles = forms.hash_profiles(path, mesh, source, slots)
+                if profiles and form < len(profiles):
+                    current = profiles[form]
+            count_forms = len(alternatives or profiles) or 1
+            if form >= count_forms:
+                continue
             active = set(slots)
+            linked = list(linked_parts(path, options, mesh, source, selected)) if live else []
             plan = None
-            if live and controls:
+            if live and (controls or linked or count_forms > 1):
                 catalog, fades = {}, {}
                 cover.batches(source, selected, catalog, opacity=fades, all_ranges=True)
                 for command, item in catalog.items():
@@ -544,7 +607,11 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                 if color:
                     dependencies = bindings.resolve(path, mesh, source, selected, current, slots, options)
                     ident = cover.component_id(source)
-                    if not current.flags and candidates.get(ident):
+                    if current.materials:
+                        for component, bound in slots.values():
+                            if component in current.materials and current.materials[component] in bound.values():
+                                bound['diffuse'] = current.materials[component]
+                    if not current.flags and not current.materials and candidates.get(ident):
                         extras[ident].extend(bindings.shared_atlases(
                             path, mesh, source, slots, candidates[ident]))
                     if plan and dependencies:
@@ -567,9 +634,9 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                 buffers, commands = cover.attach_mesh(path, mesh, options, selected, commands,
                                                       folder, color, parts, materials, extras)
                 try:
-                    if plan and color and buffers is mesh and len(options) > 1:
+                    if plan and color and buffers is mesh and linked:
                         buffers, commands = attach_linked(
-                            path, mesh, source, options, selected, state or {}, buffers, folder,
+                            path, linked, state or {}, buffers, folder,
                             commands, parts, materials, opacity, controls, plan)
                     masks = {}
                     for line in commands.splitlines() if color else ():
@@ -588,14 +655,14 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                                 break
                     return pack(buffers, commands, parts, materials, color, quality,
                                 opacity, masks, controls, skipped, known or {}, revision,
-                                plan, geometry, mesh.parent, stream, count_forms)
+                                plan, geometry, mesh.parent, stream, count_forms, current.partial)
                 except (ValueError, struct.error):
                     continue
     raise ValueError('No usable WWMI mesh')
 
 
 def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
-         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False, count_forms=1):
+         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False, count_forms=1, partial_forms=False):
     positions = (buffers / 'Position.buf').read_bytes()
     vertices = len(positions) // 12
     indices = array.array('I', (buffers / 'Index.buf').read_bytes())
@@ -697,7 +764,7 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
     header = json.dumps(dict(vertices=vertices, uv=color, indices=len(selected),
                              parts=draws, textures=textures, controls=controls,
                              skipped=skipped, geometry=geometry_key, delta=geometry == geometry_key,
-                             plan=plan, forms=count_forms), separators=(',', ':')).encode()
+                             plan=plan, forms=count_forms, partial_forms=partial_forms), separators=(',', ':')).encode()
     if len(header) + 8 + sum(map(len, blocks)) > MAX_BYTES:
         raise ValueError('Model size')
     chunks = [struct.pack('<I', len(header)), header, bytes(-len(header) % 4), *blocks]
@@ -718,7 +785,11 @@ def load(path, cached='', quality=4096, state=None, known=(), live=False, geomet
     def fingerprint():
         labels = viewer_options.metadata_file(path)
         stamp = labels.stat().st_mtime_ns if labels else 0
-        return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}:{stamp}'.encode()).hexdigest()
+        metadata = [(str(ini), ini.stat().st_mtime_ns) for ini in forms.metadata_files(path)]
+        for file in (path / 'read.txt', path / '读.txt'):
+            if file.is_file() and not file.is_symlink():
+                metadata.append((file.name, file.stat().st_mtime_ns))
+        return hashlib.sha256(f'{quality}:{cover.preview_stamp(path, True)}:{stamp}:{metadata}'.encode()).hexdigest()
 
     revision = fingerprint()
     variant = json.dumps([form, state or {}], sort_keys=True)

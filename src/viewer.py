@@ -241,6 +241,8 @@ class Viewer(ResizeFrame, QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         self.windowHandle().screenChanged.connect(self.limit_screen, Qt.UniqueConnection)
+        if self.view and not self.status.isVisible():
+            self.present_frame()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -422,6 +424,8 @@ class Viewer(ResizeFrame, QDialog):
                 self.form.addItems([tr_msg('Форма {number}', number=i+1) for i in range(count)])
         self.form.setCurrentIndex(self.pending_form)
         self.form.setVisible(count > 1)
+        self.form.setToolTip(tr_msg('У форм разные текстуры только для части модели.')
+                             if self.metadata.get('partial_forms') else tr_msg('Форма персонажа'))
         plan = self.metadata.get('plan')
         if plan:
             files = plan['files']
@@ -530,7 +534,27 @@ class Viewer(ResizeFrame, QDialog):
         self.known = {t['key']: t['regions'] for t in self.metadata['textures']}
         self.assets.data = None
         self.switch_panel.setEnabled(True)
+        reveal = self.status.isVisible()
         self.status.hide()
+        if reveal:
+            self.present_frame()
+
+    def present_frame(self):
+        # Wait for Qt to remove the opaque loading layer before submitting
+        # a frame. A queued callback must never revive a replaced page.
+        generation, view = self.generation, self.view
+
+        def present():
+            if (self.closing or self.generation != generation or self.view is not view
+                    or not view or self.status.isVisible() or not view.isVisible()):
+                return
+            view.update()
+            proxy = view.focusProxy()
+            if proxy:
+                proxy.update()
+            self.page.runJavaScript('window.presentFrame?.()')
+
+        QTimer.singleShot(0, self, present)
 
     def report(self, message):
         if self.closing:

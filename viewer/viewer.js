@@ -361,6 +361,12 @@ function resize() {
     draw();
 }
 
+// A Qt overlay can have occluded the first compositor submission. Refresh
+// dimensions and request one frame after the host has revealed the view.
+window.presentFrame = () => {
+    if (!closed && ready && !paused && !document.hidden) resize();
+};
+
 window.resetView = () => {
     if (!controls) return;
     bounds.getCenter(controls.target);

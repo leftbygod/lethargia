@@ -1,5 +1,6 @@
 """Read mod-authored display labels without evaluating GUI or INI code."""
 import re
+import unicodedata
 
 import library
 import modelcover as cover
@@ -57,6 +58,22 @@ def parts(path):
         else:
             result[variable] = name, labels
     return result
+
+
+def key_hint(path, hot):
+    """Read an explicit key/label pair for a supported generic toggle."""
+    if len(hot) != 1:
+        return
+    for filename in ('read.txt', '读.txt'):
+        file = path / filename
+        if file.is_symlink() or not file.is_file() or file.stat().st_size > 64 * 1024:
+            continue
+        library.safe(file, path)
+        text = unicodedata.normalize('NFKC', library.read(file))
+        for line in text.splitlines():
+            match = re.fullmatch(r'(.?)\s*~\s*([\w -]{1,48})', line.strip())
+            if match and match[1].casefold() == hot.casefold():
+                return {'帽子': 'Шляпа'}.get(match[2], match[2])
 
 
 def visibility(source, values, names, states):
