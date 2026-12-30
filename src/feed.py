@@ -21,6 +21,43 @@ class Feed(QWidget):
   side=panel(r,'box',12,10);side.parentWidget().setFixedWidth(225)
   label(side,tr_msg('Категории'),'h2');self.query=QLineEdit();self.query.setPlaceholderText(tr_msg('Поиск категории'));self.query.textChanged.connect(self.filter);side.addWidget(self.query)
   btn(side,tr_msg('Все моды'),lambda:self.choose([]));self.cats=area(side);self.rows=[]
+ def save_wuwa_icon(self,name,pic):
+  if not portrait_name(name) or not portrait_shape(pic.width(),pic.height()):return
+  if max(pic.width(),pic.height())>1024:return
+  dest=BASE/'Browser/portraits'/(name+'.png')
+  if dest.exists() or dest.is_symlink():return
+  dest.parent.mkdir(exist_ok=True,parents=True)
+  if not pic.save(str(dest),'PNG'):return
+  if self.host.game:return
+  for tile in self.host.tiles:
+   if getattr(tile,'icons',False) and portrait(tile.g)==dest:
+    tile.pic=image_for(dest);tile.update()
+ def wuwa_icons(self):
+  # Reuse the Skins category already cached by the browser. Do not fetch
+  # or download other artwork as a side effect of opening the library.
+  if self.host.game or not self.host.prefs.get('showIcons',True):return
+  groups=[tile.g for tile in self.host.tiles if getattr(tile,'icons',False) and tile.pic.isNull()]
+  if not groups:return
+  names={g[0].casefold() for g in groups}
+  names.update(guess.casefold() for g in groups if (guess:=guess_portrait(g)))
+  cache=self.net.cache()
+  def cached(url):
+   data=cache.data(QUrl(url))
+   if not data:return
+   try:return bytes(data.read(2000000))
+   finally:data.close();data.deleteLater()
+  try:
+   items=cached('https://gamebanana.com/apiv11/Mod/Categories?_sSort=a_to_z&_bShowEmpty=true&_idCategoryRow=29524')
+   if not items:return
+   for entry in json.loads(items):
+    name=entry.get('_sName','');url=entry.get('_sIconUrl') or ''
+    if name.casefold() not in names or not portrait_name(name):continue
+    if not url.startswith('https://images.gamebanana.com/') or (BASE/'Browser/portraits'/(name+'.png')).exists():continue
+    data=cached(url)
+    if data:
+     pic=QImage.fromData(data)
+     if not pic.isNull():self.save_wuwa_icon(name,pic)
+  except (ValueError,TypeError,OSError,AttributeError):pass
  def silver_icons(self):
   if not self.host.game or not self.host.prefs.get('showIcons',True):return
   if not hasattr(self,'icon_requests'):self.icon_requests=set()
@@ -103,9 +140,8 @@ class Feed(QWidget):
     pm=QPixmap()
     if pm.loadFromData(data):
      b.setIcon(QIcon(pm));b.setIconSize(QSize(26,26))
-     if game==0 and name in PORTRAITS:
-      dest=BASE/'Browser/portraits'/(name+'.png');dest.parent.mkdir(exist_ok=True,parents=True)
-      if not dest.exists():pm.save(str(dest),'PNG')
+     if game==0 and (name in PORTRAITS or self.path and self.path[-1][0]==29524):
+      self.save_wuwa_icon(name,pm)
    self.fetch(item.get('_sIconUrl') or '',icon,True)
   self.cats.addStretch();self.filter()
  def cards(self,data):

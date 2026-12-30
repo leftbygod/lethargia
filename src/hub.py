@@ -206,7 +206,9 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if conf:stats+=tr_msg('\nКонфликты в группах: {conf}', conf=conf)
   self.stats.setText(stats)
   self.render();self.detail.fill(g,self.p);QTimer.singleShot(0,self.scrollto)
-  if self.game and self.prefs.get('showIcons',True):self.feed.silver_icons()
+  if self.prefs.get('showIcons',True):
+   if self.game:self.feed.silver_icons()
+   else:self.feed.wuwa_icons()
   if self.overlay.isVisible():self.overlay.sync()
  def scrollto(self):
   for x in self.tiles:

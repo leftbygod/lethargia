@@ -315,9 +315,85 @@ def shared_materials(p,ids):
   except (OSError,ValueError):continue
  return found
 
+def override_candidates(source):
+ # A hash override must name the same exported component and texture hash.
+ # Restrict this check to competing, unnamed sRGB filters on a single draw.
+ if 'textureoverridetexture' not in source or 'filtertexture' not in source:return {}
+ filters=srgb_filters(source)
+ matches={}
+ for block in re.findall(r'(?ms)^[ \t]*\[textureoverridetexture\w*\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)',source):
+  ident=re.search(r'(?m)^\s*hash\s*=\s*([0-9a-f]{8})\b',block)
+  asset=re.search(r'(?m)^\s*this\s*=\s*(?:ref\s+)?(resource[\w.-]+)',block)
+  if ident and asset:matches[asset[1]]=ident[1]
+ result={}
+ for name,filename in re.findall(r'(?m)^[ \t]*\[(resource[^\]]+)\]\s*filename\s*=\s*([^;\r\n]+)',source):
+  leaf=filename.strip().strip('"').replace('\\','/').split('/')[-1]
+  asset=re.fullmatch(r'components?-(\d+) t=([0-9a-f]{8})\.dds',leaf)
+  if asset and matches.get(name)==asset[2]:
+   result.setdefault(asset[1],set()).add(name)
+ for comp,body in re.findall(r'(?ms)^[ \t]*\[textureoverridecomponent(\d+)\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)',source):
+  bound=set(re.findall(r'ps-t\[\s*(filtertexture\w+)\s*\]\s*=\s*(?:ref\s+)?resource',body))
+  if len(bound & filters)<2:result.pop(comp,None)
+ return result
+
+def surface_overrides(p,mesh,source,slots,values,samples=None):
+ """Distinguish a base atlas from auxiliary passes using the active UV range.
+ Alpha alone is not a transparency test: WWMI also stores material data there.
+ """
+ candidates=override_candidates(source)
+ if not candidates or not (mesh/'TexCoord.buf'):return {}
+ active=set()
+ batches(source,values,active_refs=active)
+ refs=mesh.refs
+ coverage={}
+ def signal(name,points):
+  path=refs.get(name)
+  if not path or not points:return None
+  if path not in coverage:
+   record=dds_record(path,p)
+   data=decode_map(path,record,64,True) if record else None
+   if data:
+    rgb=bytearray(3*(len(data)//4))
+    for channel in range(3):rgb[channel::3]=data[channel::4]
+    if classify_map(rgb)=='invalid':data=None
+   coverage[path]=data
+  image=coverage[path]
+  if image is None:return None
+  return sum(16<image[j//3*4+3]<240 for _,j in points)/len(points)
+ result={}
+ for cmd,(comp,bindings) in slots.items():
+  if comp not in candidates or len(bindings)<2 or not all(k.startswith('filtertexture') for k in bindings):continue
+  choices=[name for name in active & candidates.get(comp,set())
+           if name in refs and dds_record(refs[name],p)]
+  if len(choices)!=1:continue
+  name=choices[0]
+  if name in bindings.values():continue
+  points=samples[cmd] if samples is not None else geometry_samples(mesh,{cmd:(comp,bindings)}).get(comp,())
+  if len(points)<32:continue
+  scores=[signal(key,points) for key in bindings.values()]
+  if any(x is None or x>.05 for x in scores):continue
+  score=signal(name,points)
+  if score is not None and score>=.8:result[cmd]=name
+ return result
+
+@lru_cache(maxsize=64)
+def corrected_materials(path,stamp):
+ # Only the small set of potentially affected mods needs a UV check. Return
+ # a stable signature only when an actual draw will change in the preview.
+ options,values,_=wuwa_inputs(path)
+ result=[]
+ for _,mesh,source in ordered_meshes(options):
+  if mesh.short or not override_candidates(source):continue
+  slots={}
+  draw_batches(source,values,slots)
+  result.extend(sorted(surface_overrides(path,mesh,source,slots,values).items()))
+ return tuple(result)
+
 @lru_cache(maxsize=1024)
 def preview_component(path,size,stamp):
- return component_id(read(path).lower()) if size<=5000000 else None
+ if size>5000000:return None,False
+ source=read(path).lower()
+ return component_id(source),bool(override_candidates(source))
 
 def preview_stamp(p, color, legacy=False):
  # Use only directory metadata in the common path. Rename on enable/
@@ -339,13 +415,12 @@ def preview_stamp(p, color, legacy=False):
      entries.append((prefix,os.path.relpath(item.path,root),info.st_size,info.st_mtime_ns))
  collect(p,'')
  if color:
-  def components(folder):
-   result=set()
-   for ini in inis(folder):
-    stat=ini.stat()
-    result.add(preview_component(ini,stat.st_size,stat.st_mtime_ns))
-   return result-{None}
-  ids=components(p) if not legacy else set()
+  ids=set();check=False
+  for ini in inis(p):
+   stat=ini.stat()
+   ident,possible=preview_component(ini,stat.st_size,stat.st_mtime_ns)
+   if ident:ids.add(ident)
+   check=check or possible
   if legacy:
    for sibling in dirs(p.parent)[:32]:
     if sibling!=p:collect(sibling,clean(sibling))
@@ -354,7 +429,11 @@ def preview_stamp(p, color, legacy=False):
     for file in files:
      stat=file.stat()
      entries.append((ident,file.name,stat.st_size,stat.st_mtime_ns))
- return hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
+ stamp=hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
+ if color and check:
+  changes=corrected_materials(p,stamp)
+  if changes:stamp=hashlib.sha256(repr((stamp,changes)).encode()).hexdigest()
+ return stamp
 
 def build(p,color=False):
  if p.is_file() and p.is_relative_to(SP):return silver_build(p,color) if p.name.lower().endswith(('.pak','.pak.disabled')) else None
@@ -1141,7 +1220,7 @@ def classify_map(rgb):
  if skin>560 and mirror>565 and sum(max(px)<165 for px in pixels[64*42:])>160:return 'face'
  return 'base'
 
-def geometry_samples(d,slots):
+def geometry_samples(d,slots,per_draw=None):
  # Sample the UVs and height of each drawn component, not unused variants.
  import mmap
  result={}
@@ -1151,12 +1230,14 @@ def geometry_samples(d,slots):
    first,num=map(int,command.split())
    if (first+num)*4>len(ids):raise ValueError('indices')
    samples=result.setdefault(comp,[])
+   start=len(samples)
    for i in range(first,first+num,max(1,num//180)):
     j=struct.unpack_from('<I',ids,4*i)[0]
     if (j+1)*16>len(uv):raise ValueError('vertex')
     u,v=struct.unpack_from('<ee',uv,16*j)
     if not (-100<u<100 and -100<v<100):continue
     samples.append((struct.unpack_from('<f',pos,12*j+8)[0],3*(int(u%1*64)+64*int(v%1*64))))
+   if per_draw is not None:per_draw[command]=samples[start:]
  return result
 
 def neutral_material(role):
@@ -1195,7 +1276,12 @@ def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=(),partial=Fal
   slots={k:v for k,v in slots.items() if v[0] is not None}
   body='\n'.join(slots)
  if len(slots)>4096:return
- samples=geometry_samples(d,slots)
+ ranges={} if isinstance(d,MeshFiles) and override_candidates(s) else None
+ samples=geometry_samples(d,slots,ranges)
+ if ranges:
+  for command,name in surface_overrides(p,d,s,slots,vals,ranges).items():
+   comp,bindings=slots[command]
+   slots[command]=comp,dict(bindings,diffuse=name)
  heights=[z for points in samples.values() for z,_ in points]
  if not heights:return
  top=max(heights);height=top-min(heights)

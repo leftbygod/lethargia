@@ -148,7 +148,7 @@ def picture(p,group):
  return next(iter(pictures(p)),None)
 # Observed object IDs are hints for artwork only, never installation targets.
 PORTRAITS={
- 'Aemeath':[282999],'Augusta':[252186],'Camellya':[170961],'Cantarella':[216714],
+ 'Aemeath':[282999],'Anna':[270546],'Augusta':[252186],'Camellya':[170961],'Cantarella':[216714],
  'Carlotta':[174510,44169],'Cartethyia':[211575],'Chisa':[287358],'Ciaccona':[250749],
  'Danjin':[120393],'Denia':[301620],'Evelyn':[114942],'Fleurdelys':[255876],
  'Hiyuki':[347325],'Hsin':[355443,306723],'Iuno':[297990],'Jinhsi':[241500,169449],
@@ -174,6 +174,14 @@ def guess_portrait(g):
     if int(id_) in ID_NAME:matches.add(ID_NAME[int(id_)])
    if len(matches)>1:return None
  return next(iter(matches),None)
+def portrait_name(name):
+ # Category names become filenames. Only accept simple single-component names.
+ return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9 _.'-]{0,62}",name) and name==name.strip()
+             and not name.endswith('.') and not os.path.isreserved(name+'.png'))
+
+def portrait_shape(width,height):
+ return width>0 and height>0 and max(width,height)<=1.4*min(width,height)
+
 SP_CACHE=BASE/'Browser/sp-portraits'
 def silver_catalog():
  f=SP_CACHE/'categories.json'
@@ -210,10 +218,15 @@ def portrait(g):
    icon=SP_CACHE/(str(catalog[name][0])+'.png')
    if icon.is_file() and icon.resolve()==icon:return icon
  guess=guess_portrait(g)
+ if not guess and portrait_name(name):
+  guess=name
  if guess:
   for a in [BASE/'portraits'/(guess+'.png'),BASE/'Browser/portraits'/(guess+'.png')]:
    if a.is_file() and a.resolve()==a:return a
- return picture(items[0],d) if items else None
+ # Mod screenshots belong on cards. A folder with no confirmed artwork
+ # uses the neutral initials already drawn by the tile and list widgets.
+ return picture(items[0],d) if items and d.is_relative_to(SP) else None
+
 def inis(p):
  if not p.is_dir():return
  for a,subs,fs in os.walk(p):
