@@ -652,25 +652,37 @@ def silver_meshes(data,start_at=0,stop_at=None):
 
 def silver_chunks(toc,data,expanded=None,physical=None):
  # IoStore chunks use logical block offsets. Keep contiguous data zero-copy.
- if toc.stat().st_size>8*1024*1024:return {}
- d=toc.read_bytes()
+ if not 144<=toc.stat().st_size<=40*1024**2:return {}
+ with toc.open('rb') as handle,mmap.mmap(handle.fileno(),0,access=mmap.ACCESS_READ) as table:
+  return silver_table(table,data,expanded,physical)
+
+def silver_table(d,data,expanded,physical):
  if len(d)<144 or d[:16]!=b'-==--==--==--==-':return {}
  hdr,n,m,width,methods,method_width,block=struct.unpack_from('<7I',d,20)
  off=hdr+n*22+4*sum(struct.unpack_from('<I',d,j)[0] for j in (84,96))
- if hdr<100 or n>8192 or width!=12 or block not in (32768,65536,131072,262144,524288,1048576) or off+width*m>len(d) or d[80]&2:return {}
+ if not 144<=hdr<=4096 or n>8192 or m>3000000 or width!=12 or block not in (16384,32768,65536,131072,262144,524288,1048576) or off+width*m>len(d) or d[80]&2:return {}
  if methods>32 or method_width>128 or off+width*m+methods*method_width>len(d):return {}
  codecs=[b'']
  for i in range(methods):
   start=off+width*m+i*method_width
   codecs.append(d[start:start+method_width].split(b'\0')[0].lower())
- result={};budget=65536
+ result={};budget=min(m,3000000);shared=set()
  for i in range(n):
   row=hdr+12*i;kind=d[row+11]
   if kind not in (1,2):continue
   j=hdr+12*n+i*10;first=int.from_bytes(d[j:j+5],'big');size=int.from_bytes(d[j+5:j+10],'big')
   index,r=divmod(first,block);end=(first+size+block-1)//block
-  if not size or end>m or end-index>budget:continue
+  if not size or end>m or end-index>budget or size>512*1024**2:continue
   budget-=end-index
+  # Alternative skeletal exports may share every block after their name table.
+  # Keep a representative per verified tail, without expanding gigabytes of copies.
+  signature=None
+  if kind==1 and end-index>1 and not r:
+   start=off+index*width
+   pos=int.from_bytes(d[start:start+5],'little')
+   if not d[start+11] and pos+block<=len(data) and b'SkeletalMesh' in data[pos:pos+min(block,16384)]:
+    signature=(size,hashlib.sha256(d[start+width:off+end*width]).digest())
+    if signature in shared:continue
   blocks=[]
   for k in range(index,end):
    j=off+k*width
@@ -706,6 +718,7 @@ def silver_chunks(toc,data,expanded=None,physical=None):
     else:
      expanded.seek(offset)
      expanded.truncate()
+   if signature is not None and (d[row:row+8],kind) in result:shared.add(signature)
  return result
 
 def silver_materials(raw,num):
@@ -906,7 +919,7 @@ def silver_parts(data,chunks):
   if not paths:paths=[header]
   role=None
   for path in paths:
-   role=re.search(rb'/game/[^\x00-\x20]{1,256}?/(sk_\w+_(body|hair|face|head|hat)\d*)\b',path.lower())
+   role=re.search(rb'/game/[^\x00-\x20]{1,256}?/(sk_\w+_(body|hair|face|head|hat)(?:\d+|[a-z]\d+)?)\b',path.lower())
    if role:break
   if not role:continue
   skeleton=re.search(rb'/(SK_\w+_Skeleton)\b',header)
