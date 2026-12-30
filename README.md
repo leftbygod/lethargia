@@ -60,11 +60,17 @@ Keep Lethargia running in the tray. Use windowed or borderless mode for overlays
 
 WuWaBase progress codes are saved locally. Silver Palace Interactive Map supports JSON import and export, with optional autosave in `Exports`.
 
+## Downloads
+
+The downloads window opens when a mod transfer starts. Use the controls on each row to pause, resume, cancel or retry. Closing the window keeps transfers running. Reopen it from Downloads. If a server cannot resume a transfer, retry starts a new request. An expired link may require a fresh download from the site.
+
 ## Local data and updates
+
+Stable builds check GitHub for Lethargia updates. Alpha builds use local Alpha installers only. Both channels can check for game component updates.
 
 The updater treats `0.1.6` and `0.1.6.0` as the same version. It recognizes `0.1.6.1` as a newer build.
 
-Settings, browser sessions, downloads and backups are kept in the installation folder by default. To update manually, exit through the tray, run the new installer, select your existing Lethargia folder and confirm **Update**. Lethargia checks stable public GitHub releases at startup after initial setup. By default it asks before installing an update. Enable automatic installation in Settings to let Lethargia update and restart itself when idle. Select **Check for updates** in Settings to check manually without saving pending edits or closing Settings. Manual checks ask before installing updates. The app verifies the installer size and SHA-256 digest and keeps a backup of the previous version.
+Settings, browser sessions, downloads and backups are kept in the installation folder by default. To update manually, exit through the tray, run the new installer, select your existing Lethargia folder and confirm **Update**. Stable checks public GitHub releases at startup after initial setup. By default it asks before installing an update. Enable automatic installation in Settings to let Lethargia update and restart itself when idle. Select **Check for updates** in Settings to check manually without saving pending edits or closing Settings. Manual checks ask before installing updates. The app verifies the installer size and SHA-256 digest and keeps a backup of the previous version.
 
 ## Build
 

@@ -1,8 +1,10 @@
 import hashlib
 import io
+import json
 import unittest
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
+from pathlib import Path
 import hub_update as update
 
 
@@ -18,6 +20,27 @@ class AppUpdate(unittest.TestCase):
                           name=update.ASSET, size=len(self.data),
                           digest="sha256:" + hashlib.sha256(self.data).hexdigest())
         self.release = dict(tag_name="v0.1.1", assets=[self.asset], draft=False, prerelease=False)
+
+    def test_channel_blocks_public_updates_before_version_checks(self):
+        with TemporaryDirectory() as tmp, patch.object(update, "BASE", Path(tmp)), \
+                patch.object(update, "SANDBOX", False), patch.object(update, "urlopen") as network:
+            marker = Path(tmp) / "_internal/channel.txt"
+            marker.parent.mkdir()
+            (Path(tmp) / "version.txt").write_text("0.1.6.15")
+            marker.write_text("Alpha")
+            for tag in ("v0.1.6.14", "v0.1.6.15", "v999.0.0"):
+                self.assertIsNone(update.select(dict(self.release, tag_name=tag), update.installed()))
+            self.assertIsNone(update.check())
+            update.offer(None, None)
+            with self.assertRaises(PermissionError):
+                update.download(None)
+            with self.assertRaises(PermissionError):
+                update.launch(None, None)
+            network.assert_not_called()
+            marker.write_text("Stable")
+            (Path(tmp) / "version.txt").write_text("0.1.0")
+            network.return_value = Response(json.dumps(self.release).encode())
+            self.assertEqual(update.check()[0], "0.1.1")
 
     def test_only_new_stable_releases(self):
         self.assertIsNone(update.select(self.release, "0.1.1"))

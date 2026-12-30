@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6.14
+
+- A separate downloads window shows progress, transfer speed and status for both games. Pause, resume, cancel or retry each transfer.
+- Lethargia checks completed downloads before importing them. On exit, confirm cancellation of active transfers. The current installation finishes safely.
+- Stable builds use public GitHub releases. Alpha builds require a local Alpha installer.
+
 ## 0.1.6.12
 
 - Silver Palace previews now read larger IoStore tables (TOC) and 16 KiB blocks. The reader limits expansion of shared mesh data.

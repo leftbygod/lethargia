@@ -3,6 +3,28 @@ from pathlib import Path
 path=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent/'user.json'
 if path.parent.name=='src':path=path.parents[1]/'user.json'
 MESSAGES = {
+ "Сервер отклонил запрос": "Server refused the request",
+ "Нужна авторизация": "Sign in required",
+ "Файл недоступен": "File unavailable",
+ "Недостаточно места на диске": "Not enough disk space",
+ "Нет доступа к файлу": "File access denied",
+ "Соединение прервано": "Connection lost",
+ "Время ожидания истекло": "Request timed out",
+ "Ошибка загрузки": "Download failed",
+
+ "Пауза": "Pause",
+ "Продолжить": "Resume",
+ "Повторить": "Retry",
+ "На паузе": "Paused",
+ "Отменено": "Cancelled",
+ "Загружено": "Downloaded",
+ "Скачивание": "Downloading",
+ "Неполная загрузка": "Incomplete download",
+ "Повтори загрузку с сайта": "Start the download again from the website",
+ "Показать загрузки": "Show downloads",
+ "Завершение работы…": "Shutting down…",
+ "Есть незавершённые загрузки. Вы уверены, что хотите выйти?": "There are unfinished downloads. Are you sure you want to exit?",
+
  "пакетов PAK или конфигураций SPF": "PAK packages or SPF configurations",
  "Закрой панель и нажми F10 в игре": "Close this panel and press F10 in game",
  "Меняй пакеты при закрытой игре": "Close the game before switching packages",

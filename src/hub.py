@@ -22,7 +22,7 @@ from compare import Entry,Compare
 from feed import Feed,Shield
 from importer import install
 import mod_sources, map_ui
-from PySide6.QtWebEngineCore import QWebEngineProfile,QWebEnginePage,QWebEngineDownloadRequest
+from PySide6.QtWebEngineCore import QWebEngineProfile,QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 def logerror(*args):
  with open(BASE/'errors.log','a',encoding='utf8') as f:traceback.print_exception(*args,file=f)
@@ -82,7 +82,7 @@ class SitePage(QWebEnginePage):
  def createWindow(self,t):return self
 class Main(Chrome,ReleaseUI,QMainWindow):
  def __init__(self):
-  super().__init__();palette_init();self.checking=self.updating=False;self.setWindowFlag(Qt.FramelessWindowHint);self.setAttribute(Qt.WA_TranslucentBackground);self.setWindowTitle('Lethargia');self.setWindowIcon(QIcon(str(BASE/'rounded.ico')))
+  super().__init__();palette_init();self.exiting=self.confirming_exit=False;self.jobs={};self.transfers=None;self.checking=self.updating=False;self.setWindowFlag(Qt.FramelessWindowHint);self.setAttribute(Qt.WA_TranslucentBackground);self.setWindowTitle('Lethargia');self.setWindowIcon(QIcon(str(BASE/'rounded.ico')))
   self.resize(1440,900);self.setMinimumSize(1080,680)
   self.prefs=json.loads(read(PREF)) if PREF.exists() else {}
   self.prefs.setdefault('favorites',[])
@@ -160,8 +160,10 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if not (BASE/"Engines/WuWaFixer/manifest.json").is_file():return self.setup_ui()
   dialog=Fixer(self);dialog.exec();dialog.deleteLater()
   self.refresh()
+ def active_downloads(self):
+  return list(self.jobs.values())+list(self.transfers.retries.values() if self.transfers else ())
  def jobs_busy(self):
-  return bool(getattr(self,'jobs',{}) or self.pending_imports or self.worker is not None)
+  return bool(self.active_downloads() or self.pending_imports or self.worker is not None)
  def make_folder(self):
   name,ok=QInputDialog.getText(self,tr_msg('Новая папка'),tr_msg('Имя персонажа или группы'))
   if not ok:return
@@ -295,7 +297,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   layout=stack(dialog,20,12)
   title=row(layout)
   label(title,'Lethargia','title',False,1)
-  label(title,hub_update.installed(),'dim')
+  label(title,hub_update.installed()+' · '+hub_update.channel(),'dim')
   label(layout,tr_msg('Автор проекта — leftbygod'),'strong')
   repo='https://github.com/'+hub_update.REPO
   links=row(layout)
@@ -384,7 +386,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   r=row(l)
   versions=stack(space=3)
   r.addLayout(versions,1)
-  if hub_update.installed():label(versions,'Lethargia '+hub_update.installed(),'dim')
+  if hub_update.installed():label(versions,'Lethargia '+hub_update.installed()+' · '+hub_update.channel(),'dim')
   label(versions,'XXMI '+xxmi+'     WWMI '+wwmi+'     Aurora '+releases.display('Aurora')+tr_msg('     Фиксер ')+releases.display(releases.FIX),'dim',True)
   check_text=tr_msg('Проверить обновления')
   def check_updates():
@@ -497,7 +499,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
  def next_import(self):
   if self.worker is not None:
    self.worker.wait();self.worker.deleteLater();self.worker=None
-  if not self.pending_imports:return
+  if self.exiting or not self.pending_imports:return
   f,folder,value,game,origin,policy=self.pending_imports.pop(0)
   def import_with_source():
    stamp=downloads.identity(f,DOWNLOADS) if policy in ('removed','delete') else None
@@ -515,14 +517,17 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.worker.start();self.hint.setText(tr_msg('Распаковка…'))
  def installed(self,result):
   self.hint.setText(tr_msg('TEST') if SANDBOX else '' if self.registered else tr_msg('Клавиши заняты'))
-  if isinstance(result,Exception):return alarm(self,result)
+  if isinstance(result,Exception):
+   if not self.exiting:alarm(self,result)
+   return
   result,cards,values,warning=result
-  if warning:
+  if warning and not self.exiting:
    alarm(self,tr_msg('Мод установлен. Не удалось очистить загрузку.')+'\n'+warning)
   if cards:
    for card in cards:self.prefs.setdefault('modSources',{})[mod_sources.source_key(card)]=values.copy()
    dump(PREF,self.prefs)
-   if not values['url']:mod_sources.source_dialog(self,cards[0],values)
+   if not self.exiting and not values['url']:mod_sources.source_dialog(self,cards[0],values)
+  if self.exiting:return
   self.change(int(result.is_relative_to(SP)),cards[0] if cards else result)
   self.status.setText(tr_msg('Добавлено. Выбери мод и нажми «Включить».'))
   if not self.pending_imports and not self.game and result.parent!=WU and self.prefs.get('inspectMods',True) and not self.updating and not self.validating() and not running(0):
@@ -539,6 +544,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   return hasattr(self,'checkmod') and self.checkmod.isRunning()
  def listfiles(self):
   clear(self.dl);l=self.dl;r=row(l);label(r,tr_msg('Загрузки'),'title',False,1)
+  if self.transfers and self.transfers.rows.count()>1:btn(r,tr_msg('Показать загрузки'),self.transfers.showNormal)
   iconbtn(r,'settings',tr_msg('Настройки загрузок'),lambda:downloads.options(self,DOWNLOADS))
   btn(r,tr_msg('Открыть папку'),partial(shell,DOWNLOADS));btn(r,tr_msg('Из файла'),self.add)
 
@@ -563,7 +569,7 @@ class Main(Chrome,ReleaseUI,QMainWindow):
    self.addr=label(self.webl,'','dim')
    self.browser=QWebEngineView(self.web);self.webl.addWidget(self.browser,1)
    self.browser.urlChanged.connect(lambda u:self.addr.setText(shorten(u.toString().split('?')[0],700,13)))
-   self.note=label(self.webl,'','dim',True);self.jobs={}
+   self.note=label(self.webl,'','dim',True);self.transfers=downloads.Transfers(self,DOWNLOADS)
    self.books=Bookmarks(self,SitePage,PREF);self.webl.insertWidget(self.webl.indexOf(self.note),self.books,1)
   self.books.setVisible(i==4);self.browser.setVisible(i!=4);self.addr.setVisible(i!=4);self.note.clear()
   if i==4:
@@ -578,25 +584,18 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   u=self.browser.url()
   if u.scheme()=='https':QDesktopServices.openUrl(u)
  def download(self,req):
+  if self.exiting:req.cancel();return
+  if self.transfers.retry(req):return
   name=P(req.suggestedFileName()).name
   if P(name).suffix.lower() not in downloads.EXTENSIONS or os.path.isreserved(name) or ':' in name:
    self.note.setText(tr_msg('Разрешены только ZIP, 7z, RAR и PAK. Программа не запускает файлы с сайта.'));req.cancel();return
-  target=self.importfile(P(name),True)
-  if not target:req.cancel();return
-  if (DOWNLOADS/name).exists():name=uuid.uuid4().hex[:6]+'-'+name
-  req.setDownloadDirectory(str(DOWNLOADS));req.setDownloadFileName(name)
+  game=self.game
   page=req.page()
   origin=page.url().toString(QUrl.FullyEncoded) if page else ''
-  self.jobs[req.id()]=(req,self.game,target,origin)
-  req.receivedBytesChanged.connect(lambda:self.hint.setText(tr_msg('Загружено {size:.0f} МБ', size=req.receivedBytes() / 1000000.0)))
-  req.isFinishedChanged.connect(lambda:self.finished(req,name));req.accept()
- def finished(self,req,name):
-  if not req.isFinished():return
-  _,game,target,origin=self.jobs.pop(req.id());self.hint.setText('')
-  if req.state()==QWebEngineDownloadRequest.DownloadState.DownloadCompleted:
-   if game!=self.game:self.change(game)
-   self.unpackmod(DOWNLOADS/name,*target,game,origin)
-  else:alarm(self,tr_msg('Загрузка прервана: {reason}', reason=req.interruptReasonString()))
+  target=self.importfile(P(name),True)
+  if not target or self.exiting:req.cancel();return
+  self.transfers.start(req,name,game,target,origin)
+  if self.page==3:self.listfiles()
  def enableTray(self):
   if not QSystemTrayIcon.isSystemTrayAvailable():return
   self.tray=QSystemTrayIcon(self.windowIcon(),self);self.tray.setToolTip('Lethargia')
@@ -620,24 +619,38 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   self.wasMaximized=self.isMaximized()
   self.overlay.hide();self.map_overlay.hide();self.hide()
  def quitTray(self):
-  self.exiting=True
-  if self.close():
-   self.tray.hide();QApplication.quit()
-  else:self.exiting=False;self.restoreTray()
+  self.close()
  def closeEvent(self,e):
-  if any(d.job is not None for d in self.findChildren(Setup)):e.ignore();return
-  if self.validating():e.ignore();self.hint.setText(tr_msg('Дождись окончания проверки мода'));return
-  if self.checking or self.updating:e.ignore();self.hint.setText(tr_msg('Дождись завершения обновления'));return
-  if self.jobs_busy():e.ignore();alarm(self,tr_msg('Дождись завершения загрузки и установки'));return
+  e.ignore()
+  if self.confirming_exit:return
+  if not self.exiting:
+   if self.active_downloads():
+    self.confirming_exit=True
+    try:
+     answer=QMessageBox.question(self,'Lethargia',tr_msg('Есть незавершённые загрузки. Вы уверены, что хотите выйти?'),QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
+    finally:self.confirming_exit=False
+    if answer!=QMessageBox.Yes:return
+   self.exiting=True
+   self.pending_imports.clear()
+   for transfer in self.active_downloads():transfer.cancel()
+   if self.transfers:self.transfers.hide()
+   self.setEnabled(False)
+  if (self.jobs_busy() or self.validating() or self.checking or self.updating
+      or any(d.job is not None for d in self.findChildren(Setup))):
+   self.hint.setText(tr_msg('Завершение работы…'))
+   QTimer.singleShot(100,self.close)
+   return
   self.overlay.hide()
   self.map_overlay.hide()
   if hasattr(self,'tray'):self.tray.hide()
   if self.registered:ctypes.windll.user32.UnregisterHotKey(None,317)
   if self.map_registered:ctypes.windll.user32.UnregisterHotKey(None,318)
-  if self.browser:self.books.view.page().deleteLater();self.browser.page().deleteLater();self.browser.deleteLater()
+  if self.browser:
+   self.books.view.page().deleteLater();self.browser.page().deleteLater();self.browser.deleteLater()
+   self.gb.deleteLater();self.profile.deleteLater()
   if self.maps:self.maps.dispose()
   e.accept()
-  if hasattr(self,'tray'):QTimer.singleShot(0,QApplication.quit)
+  QTimer.singleShot(0,QApplication.quit)
 
 if __name__=='__main__':
  app=QApplication(sys.argv);app.setStyle('Fusion');app.setStyleSheet(CSS)
@@ -691,6 +704,7 @@ if __name__=='__main__':
     pinning.window(int(win.winId()),BASE)
     app.aboutToQuit.connect(lambda:pinning.window(int(win.winId()),BASE,True))
    except OSError:pass
+  app.setQuitOnLastWindowClosed(False)
   win.enableTray();win.show()
   import hub_update
   hub_update.show_future_notice(win)

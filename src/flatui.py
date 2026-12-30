@@ -146,7 +146,7 @@ class Tick(QCheckBox):
 class ReleaseUI:
  def scan_releases(self,manual=False,dialog=None):
   import releases,hub_update
-  if self.updating or self.checking:return
+  if self.exiting or self.updating or self.checking:return
   self.update_dialog=dialog
   self.checking=True;self.hint.setText(tr_msg('Проверка обновлений…'))
   def check_all():
@@ -161,6 +161,7 @@ class ReleaseUI:
   parent=QApplication.activeModalWidget() or self
   dialog=self.update_dialog
   self.update_dialog=None
+  if self.exiting:return
   if isinstance(result,Exception):
    self.hint.setText(tr_msg('Ошибка проверки'));self.hint.setToolTip(str(result))
    if self.manual:alarm(parent,result)
@@ -184,6 +185,7 @@ class ReleaseUI:
   self.updatejob=WorkLocal(lambda:releases.install_all(changes));self.updatejob.done.connect(self.updated);self.updatejob.start()
  def updated(self,res):
   self.updating=False;self.fixbtn.setEnabled(True);self.sync_play();self.hint.clear()
+  if self.exiting:return
   self.updateResult=res
   self.show_update_result()
  def show_update_result(self):
