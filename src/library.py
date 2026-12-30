@@ -213,10 +213,12 @@ def portrait(g):
  for a in options:
   if a.is_file() and a.resolve()==a:return a
  if d.is_relative_to(SP):
-  catalog=silver_catalog();name=silver_name(g,catalog)
-  if name and str(catalog[name][0]).isdigit():
-   icon=SP_CACHE/(str(catalog[name][0])+'.png')
+  catalog=silver_catalog()
+  category=silver_name(g,catalog)
+  if category and str(catalog[category][0]).isdigit():
+   icon=SP_CACHE/(str(catalog[category][0])+'.png')
    if icon.is_file() and icon.resolve()==icon:return icon
+  return picture(items[0],d) if items else None
  guess=guess_portrait(g)
  if not guess and portrait_name(name):
   guess=name
@@ -225,7 +227,7 @@ def portrait(g):
    if a.is_file() and a.resolve()==a:return a
  # Mod screenshots belong on cards. A folder with no confirmed artwork
  # uses the neutral initials already drawn by the tile and list widgets.
- return picture(items[0],d) if items and d.is_relative_to(SP) else None
+ return None
 
 def inis(p):
  if not p.is_dir():return
