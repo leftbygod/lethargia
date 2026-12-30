@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6.12
+
+- Silver Palace previews now read larger IoStore tables (TOC) and 16 KiB blocks. The reader limits expansion of shared mesh data.
+- Silver Palace mod cards now show alternative menu shortcuts listed in mod instructions, including F7 and the backtick key.
+- Color previews require matching textures and material assignments. When those are missing, Lethargia can still show a monochrome model.
+
 ## 0.1.6.2
 
 - After an in-app update, Lethargia shows a one-time note from leftbygod about the project's future. Acknowledging the note keeps it dismissed across subsequent updates.
