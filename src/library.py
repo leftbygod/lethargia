@@ -249,9 +249,12 @@ def silver_keys(p, deferred=None):
   for raw in text.splitlines()[:1000]:
    if len(raw)>2048:continue
    line=raw.strip(' *#•\t-')
-   hint=re.search(r'''(?i)\bpress\s+["'\x60\[]?('''+_SP_KEY+r''')["'\x60\]]?\s+to\s+(?:open|toggle|show|close)\b.{0,32}\b(?:menu|panel|wardrobe)\b''',line)
+   menu_key=r'''["'\x60\[]?('''+_SP_KEY+r'''|\x60)["'\x60\]]?'''
+   hint=re.search(r'(?i)\bpress\s+'+menu_key+r'(?:\s*(?:\(\s*or\s+|or\s+)'+menu_key+r'\s*\)?)?\s+to\s+(?:open|toggle|show|close)\b.{0,32}\b(?:menu|panel|wardrobe)\b',line)
    if hint:
-    add(hint[1].upper(),tr_msg('Панель мода'),source,raw,True);continue
+    for key in hint.groups():
+     if key:add(key.upper(),tr_msg('Панель мода'),source,raw,True)
+    continue
    key_line=re.fullmatch(r'''(?i)(?:hotkey|key|toggle key)\s*[:=]?\s*["'\x60]?('''+_SP_KEY+r''')["'\x60]?''',line)
    if key_line:
     add(key_line[1], tr_msg('Клавиша мода'),source,raw);continue

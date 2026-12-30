@@ -130,6 +130,55 @@ endif"""
                     (mod.parent / 'README.txt').write_text(f'Press {key} to open or close the menu.')
                     self.assertEqual([row[:2] for row in library.silver_keys(mod)], [(0, key)])
 
+    def test_silver_alternative_menu_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            mod = root / 'outfit' / 'outfit.pak'
+            mod.parent.mkdir()
+            mod.touch()
+            with patch.object(library, 'SP', root):
+                readme = mod.parent / 'README.txt'
+                readme.write_text('Press F7 (or \x60) to open the menu.\nF8: Hide hat')
+                self.assertEqual([row[:2] for row in library.silver_keys(mod)],
+                                 [(0, 'F7'), (0, '\x60'), (2, 'F8')])
+                readme.write_text('Press F4 or F5 to toggle the panel.')
+                self.assertEqual([row[:2] for row in library.silver_keys(mod)],
+                                 [(0, 'F4'), (0, 'F5')])
+
+    def test_silver_large_toc_with_shared_blocks(self):
+        block = 16384
+        header = b'/T_Test_Skin01_A_D\0' + struct.pack('<4I', 128, 128, 1, 8)
+        header += b'PF_DXT5\0' + bytes(12)
+        texture = (header + bytes(block)).ljust(block * 2, b'\0')
+        mesh = b'SkeletalMesh'.ljust(block, b'\0')
+        data = mesh + texture + mesh + bytes(block)
+        # Two variants share the same second block. The texture is a separate export.
+        positions = [0, block * 4, block * 3, block * 4, block, block * 2]
+        count = 700000
+        toc = bytearray(144)
+        toc[:16] = b'-==--==--==--==-'
+        struct.pack_into('<7I', toc, 20, 144, 3, count, 12, 0, 32, block)
+        for key in (b'mesh0001', b'mesh0002', b'texture1'):
+            toc.extend(key + b'\0\0\0\1')
+        for i in range(3):
+            toc.extend((i * block * 2).to_bytes(5, 'big') + (block * 2).to_bytes(5, 'big'))
+        for pos in positions:
+            toc.extend(pos.to_bytes(5, 'little') + block.to_bytes(3, 'little') * 2 + b'\0')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.utoc'
+            with path.open('wb') as stream:
+                stream.write(toc)
+                stream.truncate(144 + 3 * 22 + count * 12)
+            with modelcover.silver_data(path, data) as (view, chunks):
+                self.assertEqual(len(chunks), 2)
+                self.assertEqual(len(view), block * 4)
+                colors, _ = modelcover.silver_textures(view, chunks)
+                self.assertEqual(colors[b't_test_skin01_a_d'][1:], (3, 128, 128))
+            with path.open('r+b') as stream:
+                stream.seek(80)
+                stream.write(b'\2')
+            self.assertEqual(modelcover.silver_chunks(path, data), {})
+
     def test_silver_held_menu_keys(self):
         names = [b'IsInputKeyDown', b'PanelShown', b'OnButtonClickedEvent', b'F4', b'Slash', b'F1']
         header = struct.pack('<IIQ', len(names), sum(map(len, names)), 0xc1640000)
