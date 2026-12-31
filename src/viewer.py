@@ -184,6 +184,7 @@ class Viewer(ResizeFrame, QDialog):
         self.known = {}
         self.shortcuts = []
         self.generation = 0
+        self.pending_paint = None
         self.desired = {}
         self.variants = {}
         self.restoring = None
@@ -269,6 +270,8 @@ class Viewer(ResizeFrame, QDialog):
         if event.type() == QEvent.WindowStateChange and getattr(self, 'view', None):
             paused = 'true' if self.isMinimized() else 'false'
             self.page.runJavaScript(f'window.pauseViewer?.({paused})')
+            if not self.isMinimized() and self.status.isHidden():
+                self.present_frame()
 
     def invalidate(self, path):
         self.dirty = True
@@ -566,27 +569,37 @@ class Viewer(ResizeFrame, QDialog):
         self.known = {t['key']: t['regions'] for t in self.metadata['textures']}
         self.assets.data = None
         self.switch_panel.setEnabled(True)
-        reveal = self.status.isVisible()
+        reveal = not self.status.isHidden()
         self.status.hide()
         if reveal:
             self.present_frame()
 
     def present_frame(self):
-        # Wait for Qt to remove the opaque loading layer before submitting
-        # a frame. A queued callback must never revive a replaced page.
-        generation, view = self.generation, self.view
+        # A zero timer alone can run before Qt paints the newly exposed view.
+        # Request one paint and dispatch after its event has been handled.
+        view = self.view
+        if not view or self.closing or self.isMinimized() or not view.isVisible():
+            return
+        self.pending_paint = (view, self.generation)
+        view.installEventFilter(self)
+        view.update()
+        proxy = view.focusProxy()
+        if proxy:
+            proxy.installEventFilter(self)
+            proxy.update()
 
-        def present():
-            if (self.closing or self.generation != generation or self.view is not view
-                    or not view or self.status.isVisible() or not view.isVisible()):
-                return
-            view.update()
-            proxy = view.focusProxy()
-            if proxy:
-                proxy.update()
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Paint and getattr(self, 'pending_paint', None):
+            view, generation = self.pending_paint
+            if watched is view or watched is view.focusProxy():
+                self.pending_paint = None
+                QTimer.singleShot(0, self, lambda: self.submit_frame(view, generation))
+        return super().eventFilter(watched, event)
+
+    def submit_frame(self, view, generation):
+        if (not self.closing and self.generation == generation and self.view is view
+                and self.status.isHidden() and view.isVisible() and not self.isMinimized()):
             self.page.runJavaScript('window.presentFrame?.()')
-
-        QTimer.singleShot(0, self, present)
 
     def report(self, message):
         if self.closing:
@@ -661,6 +674,7 @@ class Viewer(ResizeFrame, QDialog):
             self.job = None
 
     def discard(self):
+        self.pending_paint = None
         self.cancel_job()
         if self.view:
             # Release the previous page independently of the next quality request.

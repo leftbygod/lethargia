@@ -48,6 +48,7 @@ async function startRenderer() {
 }
 
 let pulse = null, geometryKey = null, paused = false;
+let settle = false;
 
 function clearHighlight() {
     if (!pulse) return;
@@ -341,7 +342,14 @@ function draw() {
     if (closed || !ready || frame || paused || document.hidden) return;
     frame = requestAnimationFrame(() => {
         frame = 0;
-        if (!closed && !paused && !document.hidden) renderer.render(scene, camera);
+        if (closed || paused || document.hidden) return;
+        renderer.render(scene, camera);
+        // The first visible submission can attach a new compositor surface.
+        // Submit once more on the next animation frame, then return to idle.
+        if (settle) {
+            settle = false;
+            draw();
+        }
     });
 }
 
@@ -363,7 +371,9 @@ function resize() {
 // A Qt overlay can have occluded the first compositor submission. Refresh
 // dimensions and request one frame after the host has revealed the view.
 window.presentFrame = () => {
-    if (!closed && ready && !paused && !document.hidden) resize();
+    if (closed || !ready || paused || document.hidden) return;
+    settle = true;
+    resize();
 };
 
 window.resetView = () => {
@@ -412,7 +422,7 @@ function visibility() {
         frame = 0;
         clearHighlight();
     } else {
-        draw();
+        window.presentFrame();
     }
 }
 
@@ -461,8 +471,6 @@ async function start() {
         resize();
         window.resetView();
         await renderer.renderAsync(scene, camera);
-        // Give Chromium a paint and a compositor turn before revealing the canvas.
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         if (closed) return;
         ready = true;
         report('ready ' + backend);
