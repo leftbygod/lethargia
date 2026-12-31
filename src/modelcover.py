@@ -54,8 +54,10 @@ def material_hint(f,aliases):
  return name
 
 def component_id(s):
- match=re.search(r'(?m)^\s*\[textureoverridecomponent0\]\s*hash\s*=\s*([0-9a-f]{8})\b',s)
- return match[1] if match else None
+ for section in ini.components(s):
+  if section.component=='0':
+   value=section.fields.get('hash','')
+   if re.fullmatch(r'[0-9a-f]{8}',value):return value
 
 def local_materials(p,options):
  # Match the character buffer, never a translated character / directory name.
@@ -71,19 +73,20 @@ def shared_materials(p,ids):
   if sibling==p:continue
   try:
    safe(sibling,WU)
-   for ini in itertools.islice(inis(sibling),16):
-    if ini.stat().st_size>1500000:continue
-    safe(ini,sibling)
-    source=read(ini).lower()
+   for document in itertools.islice(inis(sibling),16):
+    if document.stat().st_size>1500000:continue
+    safe(document,sibling)
+    info=document.stat();source=read_declarations(document,info.st_size,info.st_mtime_ns)
     key=component_id(source)
     if key not in ids:continue
-    texture_dir=ini.parent/'Textures'
+    texture_dir=document.parent/'Textures'
     maps={}
     if texture_dir.is_dir():
      safe(texture_dir,sibling)
      maps.update(dict.fromkeys(itertools.islice(texture_dir.glob('*.dds'),256)))
-    if not maps or re.search(r'(?m)^[ \t]*filename\s*=\s*(?!textures[\\/])\S[^\r\n;]*\.dds',source):
-     for f,_ in resources(source,asset_catalog(sibling),ini.parent.relative_to(sibling)).values():
+    if not maps or any(c.op=='filename' and not c.arg.strip('"').startswith(('textures/','textures\\'))
+                       and c.arg.strip('"').endswith('.dds') for section in ini.own(source) for c in section.commands):
+     for f,_ in resources(source,asset_catalog(sibling),document.parent.relative_to(sibling)).values():
       if f.suffix.lower()=='.dds':maps[f]=None
     for f in itertools.islice(maps,512):
      if not re.fullmatch(r'components?-(?:[0125678]|0-2) t=[0-9a-f]{8}(?:\.\d+)?\.dds',f.name,re.I):continue
@@ -93,24 +96,24 @@ def shared_materials(p,ids):
  return found
 
 def override_candidates(source):
- # A hash override must name the same exported component and texture hash.
- # Restrict this check to competing, unnamed sRGB filters on a single draw.
- if 'textureoverridetexture' not in source or 'filtertexture' not in source:return {}
  filters=srgb_filters(source)
  matches={}
- for block in re.findall(r'(?ms)^[ \t]*\[textureoverridetexture\w*\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)',source):
-  ident=re.search(r'(?m)^\s*hash\s*=\s*([0-9a-f]{8})\b',block)
-  asset=re.search(r'(?m)^\s*this\s*=\s*(?:ref\s+)?(resource[\w.-]+)',block)
-  if ident and asset:matches[asset[1]]=ident[1]
  result={}
- for name,filename in re.findall(r'(?m)^[ \t]*\[(resource[^\]]+)\]\s*filename\s*=\s*([^;\r\n]+)',source):
+ for section in ini.own(source):
+  if section.name.startswith('textureoverridetexture'):
+   ident=section.fields.get('hash','')
+   for command in section.commands:
+    if command.op=='this':matches[command.arg.removeprefix('ref ')]=ident
+ for section in ini.own(source):
+  if not section.name.startswith('resource'):continue
+  filename=section.fields.get('filename','')
   leaf=filename.strip().strip('"').replace('\\','/').split('/')[-1]
   asset=re.fullmatch(r'components?-(\d+) t=([0-9a-f]{8})\.dds',leaf)
-  if asset and matches.get(name)==asset[2]:
-   result.setdefault(asset[1],set()).add(name)
- for comp,body in re.findall(r'(?ms)^[ \t]*\[textureoverridecomponent(\d+)\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)',source):
-  bound=set(re.findall(r'ps-t\[\s*(filtertexture\w+)\s*\]\s*=\s*(?:ref\s+)?resource',body))
-  if len(bound & filters)<2:result.pop(comp,None)
+  if asset and matches.get(section.name)==asset[2]:
+   result.setdefault(asset[1],set()).add(section.name)
+ for section in ini.components(source):
+  bound={c.op[5:-1].strip() for c,_ in ini.guarded(source,section) if c.op.startswith('ps-t[filtertexture')}
+  if len(bound & filters)<2:result.pop(section.component,None)
  return result
 
 def surface_overrides(p,mesh,source,slots,values,samples=None):
@@ -169,7 +172,7 @@ def corrected_materials(path,stamp):
 @lru_cache(maxsize=1024)
 def preview_component(path,size,stamp):
  if size>5000000:return None,False
- source=read(path).lower()
+ source=read_declarations(path,size,stamp)
  return component_id(source),bool(override_candidates(source))
 
 @lru_cache(maxsize=1024)
@@ -181,6 +184,22 @@ def migration_needed(path,size,stamp):
         if c.op=='run' and c.arg.startswith('commandlist')}
  return any(s.name in calls and any(c.op.startswith(('ps-t','drawindexed','resource\\rabbitfx')) for c in s.commands)
             for s in sections) or any(c.startswith('commandlist\\siblingdhash\\') for c in calls)
+
+@lru_cache(maxsize=1024)
+def geometry_migration_needed(path,size,stamp):
+ if size>5000000:return False
+ sections=ini.own(read_declarations(path,size,stamp))
+ buffers={}
+ for section in sections:
+  for command in section.commands:
+   if command.op=='drawindexed':
+    fields=command.arg.split(',')
+    if len(fields)==3 and fields[2].strip().lstrip('-').isdecimal() and int(fields[2]):return True
+   elif command.op in ('ib','vb0','vb2') and command.arg.startswith(('resource','ref resource')):
+    name=command.arg.removeprefix('ref ')
+    if name.startswith('resourcebypass'):continue
+    buffers.setdefault(command.op,set()).add(name)
+ return any(len(names)>1 for names in buffers.values())
 
 def preview_stamp(p, color, legacy=False):
  # Use only directory metadata in the common path. Rename on enable/
@@ -254,10 +273,11 @@ def cached_wuwa(p,color,stamp):
   if record.is_file() and record.stat().st_size<1024:
    cached=json.loads(record.read_text('utf8'))
    if cached['stamp']==stamp or ('schema' not in cached and cached['stamp']==preview_stamp(p,color,True)):
-    if color and cached.get('schema',0)<3:
+    if cached.get('schema',0)<3:
      for source in inis(p):
       info=source.stat()
-      if migration_needed(source,info.st_size,info.st_mtime_ns):return
+      args=source,info.st_size,info.st_mtime_ns
+      if geometry_migration_needed(*args) or (color and migration_needed(*args)):return
     name=cached['name']
     if name and re.fullmatch(r'[a-f0-9]{64}(?:-color)?\.png',name) and name.endswith('-color.png')==color:
      image=record.parent/name
@@ -280,7 +300,7 @@ def build_preview(p,color,stamp):
 
 @lru_cache(maxsize=24)
 def read_declarations(path,size,mtime):
- return read(path).lower()
+ return read(path)
 
 def wuwa_inputs(p):
  docs=[];vals={};stamp=[]
@@ -334,12 +354,12 @@ def ordered_meshes(options):
  # Prefer a complete portrait variant to a slightly larger body-only package.
  def rank(o):
   size,d,s=o
-  return size*(1.12 if '[textureoverridecomponent6]' in s or '[textureoverridecomponent7]' in s else 1)
+  return size*(1.12 if any(c.component in ('6','7') for c in ini.components(s)) else 1)
  return sorted(options,key=rank,reverse=True)[:12]
 
 def draw_batches(s,vals,slots,opacity=None):
  body=batches(s,vals,slots,opacity=opacity)
- if not body and vals.get('swapvar')==0 and 'master\\swapvar' in s:
+ if not body and vals.get('swapvar')==0 and any('master\\swapvar' in c.arg for section in ini.own(s) for c in section.commands):
   body=batches(s,dict(vals,swapvar=1),slots,opacity=opacity)
  return body
 

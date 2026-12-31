@@ -10,54 +10,38 @@ import viewer_rules as rules
 from wuwa import evaluate, ini
 
 FORMAT = re.compile(r'ps-t(\d+)->format\s*==\s*(\d+)\b')
-ALIAS = re.compile(r'(resource[\w.-]+)\s*=\s*ref\s+(resource[\w.-]+)$')
-BIND = re.compile(r'ps-t(\d+)\s*=\s*(?:ref\s+)?(resource[\w.-]+)$')
-FILTER = re.compile(r'ps-t\[filter(?:_c\d+)?_d(?:_[\w.-]+)?\]\s*=\s*(?:ref\s+)?(resource[\w.-]+)$')
-DRAW = re.compile(r'drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0$')
-
-
 def labels(source, flags):
-    """Match a selector to named detection signals, not to an assumed order."""
     result = {}
     for key in flags:
-        matches = re.findall(r'(?m)^[ \t]*(?:if|else if|elif)\s+\$(\w+)_detected\s*'
-                             r'\$\s*' + re.escape(key) + r'\s*=\s*(\d+)\b', source)
+        matches = []
+        for section in ini.own(source):
+            for command, guards in ini.guarded(source, section):
+                if command.op != '$' + key or not command.arg.isdecimal():
+                    continue
+                for guard in guards:
+                    match = re.fullmatch(r'\$(\w+)_detected', guard)
+                    if match:
+                        matches.append((match[1], int(command.arg)))
         if len({v for _, v in matches}) >= 2:
-            result.update((name, int(v) == flags[key]) for name, v in matches)
+            result.update((name, value == flags[key]) for name, value in matches)
     return result
 
 
-def surface_layout(lines, signals):
-    """Find complementary main passes living in the same component.
-
-    A single format test is insufficient. A named pass must be tied to a
-    detected form, and both layouts must bind full sets of texture slots.
-    """
+def surface_layout(operations, signals):
+    """Require complementary main passes and explicit form detection."""
     layouts = defaultdict(set)
     marked = set()
-    stack = []
-    for line in lines:
-        if line.startswith(('if ', 'elif ', 'else if ')):
-            if not line.startswith('if ') and stack:
-                stack.pop()
-            stack.append(dict(FORMAT.findall(line)) if '||' not in line else {})
-        elif line == 'else' and stack:
-            stack[-1] = {}
-        elif line == 'endif' and stack:
-            stack.pop()
-        elif stack:
-            tests = {k: v for branch in stack for k, v in branch.items()}
-            if tests.get('0') != '98' or tests.get('1') != '77' or '2' not in tests:
-                continue
-            signature = tests['2']
-            binding = BIND.fullmatch(line)
-            if binding:
-                layouts[signature].add(binding[1])
-            flag = re.fullmatch(r'\$(\w+)_pass\s*=\s*1', line)
-            if flag:
-                for name, active in signals.items():
-                    if name in flag[1].split('_'):
-                        marked.add((signature, active))
+    for command, guards in operations:
+        tests = {k: v for guard in guards if '||' not in guard for k, v in FORMAT.findall(guard)}
+        if tests.get('0') != '98' or tests.get('1') != '77' or '2' not in tests:
+            continue
+        signature = tests['2']
+        if re.fullmatch(r'ps-t\d+', command.op):
+            layouts[signature].add(command.op[4:])
+        if command.op.endswith('_pass') and command.arg == '1':
+            for name, active in signals.items():
+                if name in command.op[1:-5].split('_'):
+                    marked.add((signature, active))
     choices = {k for k, slots in layouts.items() if {'0', '1', '2', '3'} <= slots}
     if len(choices) < 2:
         return {}
@@ -70,12 +54,11 @@ def surface_layout(lines, signals):
     return {'0': '98', '1': '77', '2': choices.pop()}
 
 
-def alias_layout(lines):
-    """Only material layouts declared by a local main-pass predicate."""
-    for line in lines:
-        if not line.startswith('local $') or '->format' not in line:
+def alias_layout(operations):
+    for command, _ in operations:
+        if not command.op.startswith('local $'):
             continue
-        tests = dict(FORMAT.findall(line))
+        tests = dict(FORMAT.findall(command.arg))
         if tests.get('0') == '77' and tests.get('1') == '99':
             return {'0': '77', '1': '99'}
         if tests.get('0') == '98' and tests.get('2') == '61' and tests.get('3') == '99':
@@ -83,25 +66,16 @@ def alias_layout(lines):
     return {}
 
 
-def binding_inputs(lines, profile):
-    """Trace guards of resource assignments, excluding draw-only toggles."""
-    stack = []
+def binding_inputs(operations, profile):
     used = set()
     definitions = defaultdict(set)
-    for line in lines:
-        if line.startswith('if '):
-            stack.append(set(rules.VAR.findall(line)))
-        elif line.startswith(('elif ', 'else if ')) and stack:
-            stack[-1].update(rules.VAR.findall(line))
-        elif line == 'endif' and stack:
-            stack.pop()
-        elif ALIAS.fullmatch(line) or BIND.fullmatch(line) or FILTER.fullmatch(line):
-            used.update(*stack)
-        elif line.startswith('local $'):
-            match = re.match(r'local\s+\$(\w+)\s*=\s*(.*)', line)
-            if match:
-                definitions[match[1]].update(rules.VAR.findall(match[2]))
-                definitions[match[1]].update(*stack)
+    for command, guards in operations:
+        dependencies = {name for guard in guards for name in rules.VAR.findall(guard)}
+        if command.op.startswith(('resource', 'ps-t')):
+            used.update(dependencies)
+        elif command.op.startswith('local $'):
+            definitions[command.op[7:]].update(rules.VAR.findall(command.arg))
+            definitions[command.op[7:]].update(dependencies)
     for _ in range(8):
         before = len(used)
         used.update(*(definitions[key] for key in list(used) if key in definitions))
@@ -139,11 +113,11 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
     decoded = {}
     samples = None
     dependencies = set()
-    for comp, body in re.findall(r'(?ms)^[ \t]*\[textureoverridecomponent(\d+)\]'
-                                 r'([^\n]*\n.*?)(?=^[ \t]*\[|\Z)', source):
-        lines = [line.partition(';')[0].strip() for line in body.splitlines()]
-        aliases = {m[1] for line in lines if (m := ALIAS.fullmatch(line))}
-        layout = surface_layout(lines, signals)
+    for section in ini.components(source):
+        comp = section.component
+        operations = list(ini.guarded(source, section))
+        aliases = {c.op for c, _ in operations if c.op.startswith('resource') and c.arg.startswith('ref ')}
+        layout = surface_layout(operations, signals)
         if layout is None:
             for command, (component, _) in slots.items():
                 if component == comp:
@@ -152,15 +126,18 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
         multi_pass = bool(layout)
         indirect = False
         if not multi_pass:
-            explicit = any(FILTER.fullmatch(line) for line in lines)
-            indirect = any(m[2] in aliases for line in lines if (m := BIND.fullmatch(line)))
+            explicit = any(c.op.startswith('ps-t[filter') and
+                           re.match(r'filter(?:_c\d+)?_d(?:_|\])', c.op[5:]) for c, _ in operations)
+            indirect = any(c.arg.removeprefix('ref ') in aliases for c, _ in operations
+                           if c.op.startswith('ps-t'))
             if not indirect and not explicit:
                 continue
-            layout = alias_layout(lines)
+            layout = alias_layout(operations)
             if not layout and explicit and not indirect:
                 # A diffuse dHash filter is explicit evidence of the map role.
                 # Only allow the format check surrounding that filter.
-                layout = {slot: code for slot, code in FORMAT.findall(body) if code == '99'}
+                layout = {slot: code for _, guards in operations for guard in guards
+                          for slot, code in FORMAT.findall(guard) if code == '99'}
         if not layout and not indirect:
             continue
         context = rules.context(source, values)
@@ -186,7 +163,7 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
                 continue
             affected = True
         if affected:
-            dependencies.update(binding_inputs(lines, profile))
+            dependencies.update(binding_inputs(operations, profile))
     if signals:
         matched_surfaces(mesh, source, options, signals, values, slots)
     return dependencies
@@ -209,11 +186,14 @@ def indexed_uv(mesh, command):
 def matched_surfaces(mesh, source, options, signals, values, slots):
     """Use a form-specific object from this package only for identical UV draws."""
     ids = set()
-    for block in re.findall(r'(?ms)^[ \t]*\[textureoverride[^\]]+\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)', source):
-        ident = re.search(r'(?m)^\s*hash\s*=\s*([a-f0-9]{8})\b', block)
-        if ident and any(re.search(r'\$' + name + r'_detected\s*=\s*1\b', block)
-                         for name, active in signals.items() if active):
-            ids.add(ident[1])
+    for section in ini.own(source):
+        if not section.name.startswith('textureoverride'):
+            continue
+        ident = section.fields.get('hash', '')
+        if re.fullmatch(r'[a-f0-9]{8}', ident) and any(
+                section.fields.get('$' + name + '_detected') == '1'
+                for name, active in signals.items() if active):
+            ids.add(ident)
     ids.discard(cover.component_id(source))
     if len(ids) != 1:
         return
@@ -253,9 +233,11 @@ def referenced_extras(source, mesh, candidates):
     for path in candidates:
         names[path.name.casefold()].append(path)
     missing = []
-    for key, filename in re.findall(r'(?m)^[ \t]*\[(resource[^\]]+)\]\s*'
-                                    r'filename\s*=\s*([^;\r\n]+)', source):
-        if key in mesh.refs or not re.search(r'(?m)\bref\s+' + re.escape(key) + r'\s*(?:;|$)', source):
+    references = {c.arg[4:] for s in ini.own(source) for c in s.commands if c.arg.startswith('ref ')}
+    for section in ini.own(source):
+        key = section.name
+        filename = section.fields.get('filename')
+        if not filename or key in mesh.refs or key not in references:
             continue
         name = filename.strip().strip('"').replace('\\', '/').split('/')[-1]
         paths = names.get(name.casefold(), ())
@@ -270,8 +252,8 @@ def shared_atlases(root, mesh, source, slots, candidates):
     if not candidates or not isinstance(mesh, cover.MeshFiles):
         return []
     ident = cover.component_id(source)
-    guid = re.search(r'(?m)^\s*global\s+\$object_guid\s*=\s*(\d+)', source)
-    if not ident or not guid:
+    guid = rules.local_values(source, {}).get('object_guid')
+    if not ident or guid is None:
         return []
     missing = {c: key for key, (c, bound) in slots.items()
                if c in ('0', '1', '2', '5', '6', '7', '8') and not bound}
@@ -287,8 +269,9 @@ def shared_atlases(root, mesh, source, slots, candidates):
             for _, other, text in cover.ordered_meshes(options):
                 if other.short or cover.component_id(text) != ident:
                     continue
-                if not re.search(r'(?m)^\s*global\s+\$object_guid\s*=\s*' + guid[1] + r'\b', text):
+                if rules.local_values(text, {}).get('object_guid') != guid:
                     continue
+                filters = {s.name: s.fields for s in ini.own(text) if s.name.startswith('filter')}
                 draws = {}
                 cover.draw_batches(text, rules.local_values(text, values), draws)
                 for command, (comp, bound) in draws.items():
@@ -300,13 +283,10 @@ def shared_atlases(root, mesh, source, slots, candidates):
                             continue
                         if not cover.dds_record(path, sibling):
                             continue
-                        section = re.search(r'(?ms)^[ \t]*\[' + re.escape(slot) +
-                                            r'\]([^\n]*\n.*?)(?=^[ \t]*\[|\Z)', text)
-                        if not section or '_srgb' not in section[1]:
-                            continue
-                        dhash = re.search(r'(?m)^\s*match_dhash\s*=\s*([a-f0-9]{16})\b', section[1])
-                        if dhash:
-                            groups[comp, dhash[1]].append((sibling, other, command, path))
+                        fields = filters.get(slot, {})
+                        digest = fields.get('match_dhash', '')
+                        if fields.get('match_format', '').endswith('_srgb') and re.fullmatch(r'[a-f0-9]{16}', digest):
+                            groups[comp, digest].append((sibling, other, command, path))
         except (OSError, ValueError):
             continue
     verified = defaultdict(list)

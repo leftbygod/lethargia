@@ -20,7 +20,7 @@ def switches(path, source, values, state, profile=None, origin=None):
     unsupported = []
     comments = {}
     authored = viewer_options.parts(path)
-    rows = cycles(path, preview=True, unsupported=unsupported, comments=comments)
+    rows = cycles(path, preview=True, unsupported=unsupported, comments=comments, source=source)
     if origin is not None and not scope:
         rows = [row for row in rows if Path(row[4]).parent == origin.relative_to(path)]
     skipped = bool(unsupported)

@@ -1,5 +1,6 @@
 """Small, data-only WWMI preview rules. Nothing here invokes an INI command."""
 import re
+from dataclasses import replace
 from collections import defaultdict
 
 import library
@@ -8,7 +9,6 @@ from wuwa import ini, evaluate
 
 VAR = re.compile(r'\$(\w+)')
 TERM = r'!?\s*\$\w+(?:\s*(?:==|!=|>=|<=|>|<)\s*-?\d+(?:\.\d+)?)?'
-ASSIGN = re.compile(r'(?m)^[ \t]*\$(\w+)\s*=\s*([^;\r\n]+)')
 RUNTIME = {'active', 'activecharacter', 'object_detected', 'mod_enabled', 'modactive'}
 
 
@@ -18,11 +18,9 @@ def namespace(source):
 
 def local_values(source, values):
     result = values.copy()
-    for section in ini.own(source):
-        for command in section.commands:
-            match = re.fullmatch(r'(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+)', command.op)
-            if match and re.fullmatch(r'-?\d+(?:\.\d+)?', command.arg):
-                result[match[1]] = float(command.arg)
+    for name, value in ini.declarations(source):
+        if re.fullmatch(r'-?\d+(?:\.\d+)?', value):
+            result[name] = float(value)
     return result
 
 
@@ -156,25 +154,29 @@ def menu_values(path, source, values, used):
     variable and an explicit increment in the author’s menu, never execute it."""
     scope = namespace(source)
     binary = set()
-    if scope and any(re.fullmatch(r'\w+_key_\d+', k) for k in used):
-        for file in library.inis(path):
-            if file.stat().st_size > 5_000_000:
-                continue
-            text = library.read(file).lower()
-            for key, alias in re.findall(
-                    r'(?m)^[ \t]*\$\\' + re.escape(scope) + r'\\(\w+)\s*=\s*\$(\w+)\s*(?:;|$)', text):
-                if re.search(r'(?m)^[ \t]*\$' + alias + r'\s*=\s*1\s*-\s*\$' + alias + r'\s*(?:;|$)', text):
-                    binary.add(key)
+    if scope:
+        prefix = '$\\' + scope + '\\'
+        for section in ini.program(source):
+            for command in section.commands:
+                if not command.op.startswith(prefix) or not re.fullmatch(r'\$\w+', command.arg):
+                    continue
+                alias = command.arg
+                if any(c.op == alias and c.arg.replace(' ', '') == '1-' + alias
+                       for item in ini.program(source) if item.file == section.file for c in item.commands):
+                    binary.add(command.op[len(prefix):])
+    commands = [c for section in ini.own(source) for c in section.commands]
     for name in sorted(used):
         if name not in values or not re.fullmatch(r'\w+_key_\d+', name):
             continue
         if name in binary:
             yield name, [('0',), ('1',)]
             continue
-        if not re.search(r'(?m)^[ \t]*\$' + name + r'\s*=\s*\$' + name + r'\s*\+\s*\$\w+', source):
+        if not any(c.op == '$' + name and re.fullmatch(r'\$' + re.escape(name) + r'\s*\+\s*\$\w+', c.arg)
+                   for c in commands):
             continue
-        levels = {int(n) for n in re.findall(r'\$' + name + r'\s*==\s*(\d+)\b', source)}
-        limits = {int(n) for n in re.findall(r'\$' + name + r'\s*>\s*(\d+)\b', source)}
+        tests = [c.arg for c in commands if c.op in ('if', 'elif')]
+        levels = {int(n) for test in tests for n in re.findall(r'\$' + re.escape(name) + r'\s*==\s*(\d+)\b', test)}
+        limits = {int(n) for test in tests for n in re.findall(r'\$' + re.escape(name) + r'\s*>\s*(\d+)\b', test)}
         if not levels or len(limits) > 1:
             continue
         maximum = next(iter(limits), max(levels))
@@ -185,11 +187,11 @@ def menu_values(path, source, values, used):
 
 def sibling_bindings(path, mesh, source, values):
     """Only explicit sibling dHash calls may resolve a named diffuse declaration."""
-    if 'commandlist\\siblingdhash\\' not in source:
-        return source
     sections = ini.program(source)
-    calls = {c.arg for section in ini.own(source) for c in section.commands
+    calls = {c.arg for section in ini.own(source) for c, _ in ini.guarded(source, section)
              if c.op == 'run' and c.arg.startswith('commandlist\\siblingdhash\\')}
+    if not calls:
+        return source
     replacements = {}
     for section in sections:
         if not section.scope.startswith('siblingdhash\\') or ini.qualified(section) not in calls:
@@ -201,6 +203,7 @@ def sibling_bindings(path, mesh, source, values):
         result.slots, result.aliases, result.bindings = {}, {}, {}
         result.component = None
         result.initial = {}
+        result.initial_bindings = {}
         result.execute(section, (), (), 1.0)
         names = {v for k, v in result.bindings.items() if k == 'diffuse' or k in result.filters}
         if len(names) != 1:
@@ -217,7 +220,7 @@ def sibling_bindings(path, mesh, source, values):
         replacements[ini.qualified(section)] = alias
     if not replacements:
         return source
-    linked = tuple(ini.Section(s.file, s.scope, s.name, tuple(
+    linked = tuple(replace(s, commands=tuple(
         ini.Command(c.line, 'resource\\rabbitfx\\diffuse', replacements[c.arg])
         if c.op == 'run' and c.arg in replacements else c for c in s.commands))
         for s in sections)

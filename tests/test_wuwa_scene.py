@@ -167,6 +167,8 @@ filename = Meshes/tex.bin
 format = R16_UINT
 filename = Meshes/idx.bin
 ''')
+            info = source.stat()
+            self.assertTrue(modelcover.geometry_migration_needed(source, info.st_size, info.st_mtime_ns))
             with patch.object(library, 'WU', root):
                 for kwargs in ({'inputs': modelcover.wuwa_inputs(mod)}, {'live': True}):
                     with closing(scenes(mod, **kwargs)) as candidates:
@@ -184,3 +186,52 @@ filename = Meshes/idx.bin
                 (folder / 'idx.bin').write_bytes(struct.pack('<3H', 0, 2, 3))
                 with self.assertRaises(ValueError):
                     viewer_model.load(mod, quality=1024)
+
+    def test_form_and_key_metadata_from_linked_sections_only(self):
+        import viewer_forms
+        from wuwa.state import switches
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / 'mod.ini'
+            text = '''[Constants]
+global $bank = 1
+global $a = 1
+global $b = 0
+global $c = 0
+global $d = 1
+global $cape = 1
+[CommandListSelect]
+if $bank == 2
+$show = $b
+$shade = $d
+else
+$show = $a
+$shade = $c
+endif
+[TextureOverrideComponent0]
+run = CommandListDraw
+[CommandListDraw]
+if $show
+drawindexed = 3, 0, 0
+endif
+if $shade
+ps-t3 = ref ResourceRed
+endif
+if $cape
+drawindexed = 3, 3, 0
+endif
+; Cape visibility
+[KeyCape]
+key = P
+type = cycle
+$cape = 0,1 ; Hidden, Shown
+'''
+            linked = ini.link([(source, text)])[0][1]
+            program = ini.Source('', linked.sections, linked.file)
+            values = viewer_rules.local_values(program, {})
+            profiles = viewer_forms.banks(program, values)
+            self.assertEqual([p.aliases['show'] for p in profiles], ['a', 'b'])
+            controls, _ = switches(root, program, values, {'cape': 0}, profiles[0], root)
+            self.assertEqual(controls[0]['name'], 'Cape visibility')
+            self.assertEqual(controls[0]['options'], ['Hidden', 'Shown'])
+            self.assertEqual(values['cape'], 0)

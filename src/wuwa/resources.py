@@ -145,19 +145,24 @@ def mesh_options(root, docs, files):
             continue
         entries = shared | local
         bound = {}
-        for section in sections:
-            for command in section.commands:
-                if command.op in ('vb0', 'ib', 'vb2'):
-                    name = command.arg.removeprefix('ref ').strip()
-                    if name in entries:
-                        bound.setdefault(command.op, name)
+        # A standalone buffer list supplies the document defaults. Active draws
+        # can then override individual slots through any nested command.
+        commands = [c for section in sections for c in section.commands]
+        commands.extend(c for section in sections if section.name.startswith('textureoverride')
+                        for c, _ in ini.guarded(source, section))
+        for command in commands:
+            if command.op in ('vb0', 'ib', 'vb2'):
+                name = command.arg.removeprefix('ref ').strip()
+                if name in entries:
+                    bound.setdefault(command.op, name)
         mesh = make_mesh(root, entries, bound)
         if not mesh:
             continue
         draws = [c for s in sections for c in s.commands if c.op == 'drawindexed']
         if len(draws) == 1 and draws[0].arg == 'auto':
             count = (mesh / 'Index.buf').stat().st_size // (2 if mesh.short else 4)
-            linked = tuple(ini.Section(s.file, s.scope, s.name, tuple(
+            from dataclasses import replace
+            linked = tuple(replace(s, commands=tuple(
                 ini.Command(c.line, c.op, f'{count}, 0, 0') if c is draws[0] else c
                 for c in s.commands)) for s in ini.program(source))
             source = ini.Source(source, linked, source.file)

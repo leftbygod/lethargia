@@ -107,10 +107,6 @@ class Draw:
     def key(self):
         return f'{self.first} {self.count}'
 
-    @property
-    def geometry(self):
-        return self.buffers, self.first, self.count, self.base
-
 
 def filters(source):
     return {s.name for s in ini.own(source) if s.name.startswith('filter')
@@ -154,8 +150,7 @@ class Evaluation:
             if not section.name.startswith('textureoverride') and not any(
                     c.op in ('drawindexed', 'run', 'this') for c in section.commands):
                 continue
-            match = re.match(r'textureoverridecomponent(\d+)', section.name)
-            self.component = match[1] if match else None
+            self.component = section.component
             self.slots = {key: PRESENT for key in ('o0', 'o1', 'o2', 'ps-t0', 'ps-t1', 'ps-t2', 'ps-t3')}
             self.slots.update(self.generated)
             self.initial = self.slots.copy()

@@ -4,7 +4,6 @@ import contextlib
 from dataclasses import dataclass
 import math
 from pathlib import Path
-import re
 import struct
 import tempfile
 
@@ -136,7 +135,7 @@ def accessory_contact(primary, child):
 def anonymous_attachment(path, primary, source, mesh, text):
     if primary.parent != path or mesh.parent == path or not mesh.parent.is_relative_to(path):
         return False
-    if rules.namespace(text) or 'managed_slot_id' in text or 'managed_slot_id' in source:
+    if rules.namespace(text) or any('managed_slot_id' in rules.local_values(s, {}) for s in (text, source)):
         return False
     layouts = [forms.object_layout(s) for s in (source, text)]
     if not all(layouts) or layouts[0][1] == layouts[1][1]:
@@ -157,7 +156,7 @@ def linked_parts(path, options, primary, source, values):
     if not (primary / 'TexCoord.buf'):
         return
     slot = values.get('managed_slot_id')
-    declarations = set(re.findall(r'(?m)^[ \t]*\[commandlist(\w+)\]', source))
+    declarations = {ini.qualified(s) for s in ini.own(source) if s.name.startswith('commandlist')}
     size = (primary / 'Position.buf').stat().st_size
     for length, mesh, text in options:
         if mesh is primary or text is source or length > size * .25 or not (mesh / 'TexCoord.buf'):
@@ -168,15 +167,15 @@ def linked_parts(path, options, primary, source, values):
             if anonymous_attachment(path, primary, source, mesh, text):
                 yield mesh, text, rules.local_values(text, {})
             continue
-        if slot is None or not re.search(r'(?m)^[ \t]*global\s+\$managed_slot_id\s*=', text):
+        if slot is None or 'managed_slot_id' not in rules.local_values(text, {}):
             continue
         local = rules.local_values(text, values)
         if local.get('managed_slot_id') != slot:
             continue
-        links = re.findall(r'(?m)^[ \t]*run\s*=\s*commandlist\\' + re.escape(scope) + r'\\(\w+)', text)
+        links = {c.arg for s in ini.own(text) for c in s.commands if c.op == 'run'}
         if not declarations.intersection(links):
             continue
-        if len(re.findall(r'(?m)^[ \t]*\[textureoverridecomponent\d+\]', text)) > 2:
+        if len(ini.components(text)) > 2:
             continue
         # Reject a second body, face, or a distant object in a different pose.
         with (mesh / 'Position.buf').open('rb') as stream:
