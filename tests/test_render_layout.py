@@ -586,6 +586,7 @@ endif
             (root/'Position.buf').write_bytes(b''.join(positions))
             (root/'TexCoord.buf').write_bytes(b''.join(texcoords))
             (root/'Index.buf').write_bytes(struct.pack('<63I', *indices))
+            (root/'eye.dds').touch()  # The texture cache reads metadata even with mocked decoders.
             image = Image.new('RGB', (64, 64))
             draw = ImageDraw.Draw(image)
             draw.ellipse((4, 10, 59, 54), fill='white')

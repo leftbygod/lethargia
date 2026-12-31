@@ -155,6 +155,7 @@ class Evaluation:
             self.slots = {key: PRESENT for key in ('o0', 'o1', 'o2', 'ps-t0', 'ps-t1', 'ps-t2', 'ps-t3')}
             self.slots.update(self.generated)
             self.initial = self.slots.copy()
+            self.initial_bindings = {}
             self.aliases = {}
             self.bindings = {}
             self.execute(section, (), (), 1.0)
@@ -200,11 +201,12 @@ class Evaluation:
                 continue
             origin = trace + ((section.file, section.name, command.line),)
             if op == 'run':
-                if arg == 'snapshotinitialtextures':
+                if arg == 'snapshotinitialtextures' and enabled:
                     self.initial = self.slots.copy()
-                elif arg == 'restoreinitialtextures':
+                    self.initial_bindings = self.bindings.copy()
+                elif arg == 'restoreinitialtextures' and enabled:
                     self.slots = self.initial.copy()
-                    self.bindings.clear()
+                    self.bindings = self.initial_bindings.copy()
                 elif arg.startswith(('commandlist', 'customshader')):
                     if arg.startswith('commandlist\\siblingdhash\\'):
                         self.diagnostics.add(arg)
@@ -231,10 +233,11 @@ class Evaluation:
                     else:
                         shader_opacity = opacity
                     if not enabled:
-                        saved = self.slots.copy(), self.bindings.copy(), self.aliases.copy(), self.values.copy()
+                        saved = (self.slots.copy(), self.bindings.copy(), self.aliases.copy(),
+                                 self.values.copy(), self.initial, self.initial_bindings)
                     self.execute(target, stack, origin, shader_opacity)
                     if not enabled:
-                        self.slots, self.bindings, self.aliases, self.values = saved
+                        self.slots, self.bindings, self.aliases, self.values, self.initial, self.initial_bindings = saved
             elif op == 'drawindexed':
                 match = re.fullmatch(r'(\d+)\s*,\s*(\d+)\s*,\s*(-?\d+)', arg)
                 if match and int(match[1]):
@@ -258,7 +261,8 @@ class Evaluation:
         value = self.aliases.get(name, self.slots.get(name, name))
         if name.startswith(('ps-t', 'vb', 'ib')) and name not in self.slots:
             value = None
-        if name.startswith('resource') and section.scope and section.file != self.roots[0].file and '\\' not in name and name not in self.aliases:
+        if (name.startswith('resource') and section.scope and section.file != self.roots[0].file
+                and '\\' not in name and name not in self.aliases):
             value = 'resource\\' + section.scope + '\\' + name[8:] if section.scope else value
         if op == 'this':
             if isinstance(value, str) and value.startswith('resource'):
@@ -269,7 +273,7 @@ class Evaluation:
             bind(self.slots, op, value)
             return
         if op == 'resource\\rabbitfx\\diffuse':
-            bind(self.bindings, 'diffuse', value)
+            bind(self.bindings, 'diffuse', value if isinstance(value, str) else None)
             return
         if op.startswith(('vb', 'ib')):
             bind(self.slots, op, value)
@@ -279,9 +283,9 @@ class Evaluation:
             name = filter_match[1]
             role = FILTER_ROLE.match(name)
             if role and role[1] in 'dl':
-                bind(self.bindings, 'diffuse' if role[1] == 'd' else 'lightmap', value)
+                bind(self.bindings, 'diffuse' if role[1] == 'd' else 'lightmap', value if isinstance(value, str) else None)
             elif name in self.filters:
-                bind(self.bindings, name, value)
+                bind(self.bindings, name, value if isinstance(value, str) else None)
             return
         if re.fullmatch(r'ps-t\d+', op):
             bind(self.slots, op, value)
@@ -300,8 +304,10 @@ def project(result, slots=None, active_refs=None, opacity=None):
             result.diagnostics.add('base vertex')
             continue
         old = chosen.get(draw.key)
-        if old is None or draw.component is not None:
+        if old is None or (draw.component is not None and old.component is None):
             chosen[draw.key] = draw
+        elif old.component == draw.component and old.bindings != draw.bindings:
+            result.diagnostics.add('competing passes')
     for key, draw in chosen.items():
         if slots is not None:
             slots[key] = draw.component, dict(draw.bindings)

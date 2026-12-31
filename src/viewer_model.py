@@ -5,7 +5,6 @@ import hashlib
 import json
 import math
 import os
-import re
 from pathlib import Path
 import struct
 import sys
@@ -16,7 +15,6 @@ import modelcover as cover
 import viewer_options
 import viewer_forms as forms
 from wuwa.scene import resident_selection
-from wuwa.state import switches
 
 MAX_BYTES = 192 * 1024**2
 
@@ -321,8 +319,11 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
         path, record, role = materials[index]
         bound = masks.get(index, {})
         mask = next(iter(bound.values()), None)
-        source = hashlib.sha256(repr((revision, path or role)).encode()).hexdigest()
-        identity = (source, mask, width, height, index in blended)
+        stat = path.stat() if path else None
+        source = hashlib.sha256(repr((path, stat.st_size, stat.st_mtime_ns) if stat else role).encode()).hexdigest()
+        mask_info = mask.stat() if mask else None
+        identity = (source, mask, mask_info.st_mtime_ns if mask_info else None,
+                    width, height, index in blended)
         key = hashlib.sha256(repr(identity).encode()).hexdigest()
         regions = [part for part in draws if part['material'] == index and part['start'] in bound]
         coverage, matches = coverage_mask(mask, (width, height), regions, uv, selected, known.get(key))

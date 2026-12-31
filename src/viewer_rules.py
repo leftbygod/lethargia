@@ -13,16 +13,16 @@ RUNTIME = {'active', 'activecharacter', 'object_detected', 'mod_enabled', 'modac
 
 
 def namespace(source):
-    match = re.search(r'(?m)^[ \t]*namespace\s*=\s*([^;\s]+)', source)
-    return match[1].lower().strip('\\') if match else ''
+    return next((section.scope for section in ini.own(source) if section.scope), '')
 
 
 def local_values(source, values):
     result = values.copy()
-    for key, value in re.findall(
-            r'(?m)^[ \t]*(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+)\s*=\s*(-?\d+(?:\.\d+)?)',
-            source):
-        result[key] = float(value)
+    for section in ini.own(source):
+        for command in section.commands:
+            match = re.fullmatch(r'(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+)', command.op)
+            if match and re.fullmatch(r'-?\d+(?:\.\d+)?', command.arg):
+                result[match[1]] = float(command.arg)
     return result
 
 
@@ -84,7 +84,7 @@ def dependencies(source):
                 guards[-1].update(VAR.findall(arg))
             elif op == 'endif' and guards:
                 guards.pop()
-            elif op.startswith(('drawindexed', 'ps-t', 'this', 'resource\\rabbitfx\\diffuse', 'run')):
+            elif op.startswith(('drawindexed', 'ps-t', 'vb', 'ib', 'this', 'resource', 'run')):
                 used.update(*guards)
                 if op == 'run':
                     target = ini.lookup(sections, section, arg)

@@ -1,0 +1,135 @@
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import library
+import viewer_model
+import viewer_rules
+import modelcover
+from test_render_layout import pack
+from wuwa import ini, evaluate
+
+
+class SceneTests(unittest.TestCase):
+    def test_scoped_calls_restore_and_unknown(self):
+        main = r'''namespace = main
+[TextureOverrideComponent0]
+ps-t3 = ref ResourceOriginal
+run = SnapshotInitialTextures
+run = CommandList\one\bind
+drawindexed = 3, 0, 0
+run = RestoreInitialTextures
+drawindexed = 3, 3, 0
+run = CommandList\two\bind
+drawindexed = 3, 6, 0
+if $unknown
+drawindexed = 3, 9, 0
+else
+drawindexed = 3, 12, 0
+endif
+'''
+        child = '''namespace = {}
+[CommandListBind]
+run = CommandListNested
+[CommandListNested]
+ResourceSaved = ref ps-t3
+ps-t3 = ref ResourceColor
+run = CommandListNested
+'''
+        docs = ini.link([('main', main), ('one', child.format('one')), ('two', child.format('two'))])
+        result = evaluate.Evaluation(docs[0][1], {}).run()
+        self.assertEqual([dict(d.bindings)['3'] for d in result.draws],
+                         [r'resource\one\color', 'resourceoriginal', r'resource\two\color'])
+        self.assertIn('recursive call', result.diagnostics)
+        self.assertIn('$unknown', result.diagnostics)
+
+    def test_position_change_and_material_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            pos = source.parent / 'Meshes/Position.buf'
+            alt = pos.with_name('other.bin')
+            data = bytearray(pos.read_bytes())
+            struct.pack_into('<f', data, 0, -27)
+            alt.write_bytes(data)
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA', '''
+if $shape
+vb0 = ResourceAlt
+else
+vb0 = ResourceXYZ
+endif
+if $paint
+ps-t3 = ref ResourceB
+else
+ps-t3 = ref ResourceA
+endif''') + '''
+[ResourceAlt]
+filename = Meshes/other.bin
+[Constants]
+global $paint = 0
+global $shape = 0
+[KeyShape]
+key = A
+type = cycle
+$shape = 0,1
+[KeyPaint]
+key = B
+type = cycle
+$paint = 0,1
+''')
+            with patch.object(library, 'WU', root):
+                def header(state):
+                    _, payload = viewer_model.load(mod, quality=1024, live=True, state=state)
+                    return json.loads(payload[4:4+struct.unpack_from('<I', payload)[0]])
+                initial = header({})
+                self.assertIsNone(viewer_model.resident_selection(initial, {'shape': 1}))
+                self.assertIsNone(viewer_model.resident_selection(initial, {'paint': 1}))
+                self.assertNotEqual(header({'shape': 1})['geometry'], initial['geometry'])
+                self.assertEqual(header({'paint': 1})['geometry'], initial['geometry'])
+                self.assertEqual(header({})['geometry'], initial['geometry'])
+
+    def test_resource_alias_and_repeated_passes(self):
+        source = '''[TextureOverrideComponent0]
+ResourceAlias = ref ResourceA
+ps-t3 = ref ResourceAlias
+drawindexed = 3, 0, 0
+ps-t3 = ref ResourceB
+drawindexed = 3, 0, 0
+'''
+        result = evaluate.Evaluation(source, {}).run()
+        self.assertEqual([dict(draw.bindings)['3'] for draw in result.draws], ['resourcea', 'resourceb'])
+        self.assertNotEqual(result.draws[0].origin, result.draws[1].origin)
+        evaluate.project(result)
+        self.assertIn('competing passes', result.diagnostics)
+
+    def test_sibling_dhash_is_a_scoped_diffuse_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA',
+                              r'run = CommandList\SiblingDHash\Color\SiblingDHash_Tint'))
+            (source.parent / 'lookup.ini').write_text(r"""
+namespace = SiblingDHash\Color
+[CommandListSiblingDHash_Tint]
+ps-t[Filter_C0_D_12345678] = ref ResourceColor
+drawindexed = 3, 0, 0
+[ResourceColor]
+filename = Textures/Two.dds
+""")
+            _, mesh, text = modelcover.wuwa_inputs(mod)[0][0]
+            linked = viewer_rules.sibling_bindings(mod, mesh, text, {})
+            result = evaluate.Evaluation(linked, {}).run()
+            self.assertEqual(len(result.draws), 2)
+            self.assertEqual(mesh.refs[dict(result.draws[0].bindings)['diffuse']].name, 'Two.dds')

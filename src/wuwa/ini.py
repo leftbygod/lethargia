@@ -30,7 +30,8 @@ class Source(str):
 
 @lru_cache(maxsize=12)
 def parse(text, file=''):
-    scope = ''
+    match = re.search(r'(?im)^\s*namespace\s*=\s*([^;\s]+)', text)
+    scope = match[1].lower().strip('\\') if match else ''
     name = ''
     commands = []
     sections = []
@@ -54,8 +55,6 @@ def parse(text, file=''):
             if not sep:
                 continue
             op, arg = op.strip(), arg.strip()
-            if op == 'namespace' and not name:
-                scope = arg.strip('\\')
         commands.append(Command(number, op, arg))
         if number > 150000 or len(line) > 16384:
             raise ValueError('INI limit')

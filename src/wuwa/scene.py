@@ -14,13 +14,18 @@ import viewer_options
 import viewer_forms as forms
 import viewer_bindings as bindings
 import viewer_rules as rules
-from . import evaluate, ini
+from . import evaluate, ini, resources
 from .state import switches
+from .materials import color_inputs
 
 
 def binding_id(slots, command, alpha):
     component, bindings = slots[command]
     return [component, sorted([k,v] for k,v in bindings.items()), alpha.get(command, 1)]
+
+
+def buffer_signature(result):
+    return [list(map(list, item)) for item in sorted({draw.buffers for draw in result.draws if draw.buffers})]
 
 
 def manifest(source, values, controls, slots, opacity, active):
@@ -31,10 +36,9 @@ def manifest(source, values, controls, slots, opacity, active):
         return None
     used = rules.dependencies(source)[1]
     inputs = dict(values)
-    inputs.update({key: values[key] for control in controls for key in control['key'].split(',')})
-    refs = set()
-    cover.batches(source, values, active_refs=refs)
-    return dict(program=program, values=inputs, used=sorted(used), refs=sorted(refs),
+    result = evaluate.Evaluation(source, rules.context(source, values)).run()
+    return dict(program=program, values=inputs, used=sorted(used), refs=sorted(result.refs),
+                buffers=buffer_signature(result),
                 slots={cmd: binding_id(slots, cmd, opacity) for cmd in slots},
                 active=sorted(active))
 
@@ -55,7 +59,7 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
     refs = set()
     result = evaluate.Evaluation(source, rules.context(source, values), locked=flags).run()
     evaluate.project(result, slots, refs, opacity)
-    if sorted(refs) != plan['refs']:
+    if sorted(refs) != plan['refs'] or buffer_signature(result) != plan['buffers']:
         return
     active = []
     for command in slots:
@@ -134,7 +138,7 @@ def anonymous_attachment(path, primary, source, mesh, text):
             return False
     if len(layouts[0][2]) < 3 or len(layouts[1][2]) > 2:
         return False
-    if not mesh.refs or not re.search(r'(?m)^[ \t]*\[key\w+\]', text):
+    if not mesh.refs:
         return False
     return accessory_contact(primary, mesh)
 
@@ -183,8 +187,6 @@ def attach_linked(path, linked, state, paired, folder, commands,
         prefix = scope + ':'
         changes = {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
         child_controls, _ = switches(path, text, local, changes, origin=child.parent)
-        if not rules.namespace(text) and not child_controls:
-            continue
         local = rules.variables(text, local, rules.dependencies(text)[1])
         slots, fades = {}, {}
         cover.draw_batches(text, local, slots, fades)
@@ -199,8 +201,8 @@ def attach_linked(path, linked, state, paired, folder, commands,
         if not slots:
             continue
         extra = {}
-        rendered = cover.color_inputs(path, child, text, '\n'.join(slots), folder, slots, local,
-                                      first=max(materials, default=0), partial=True, materials=extra)
+        rendered = color_inputs(path, child, text, '\n'.join(slots), slots, local, extra,
+                                first=max(materials, default=0))
         if not rendered:
             continue
         child_plan = manifest(text, local, child_controls, slots, fades, active)
@@ -296,17 +298,31 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             current = profile or (profiles[form] if profiles else forms.Profile())
             selected.update(current.flags)
             source = rules.sibling_bindings(path, mesh, source, selected)
-            controls, skipped = switches(path, source, selected, state or {}, current, mesh.parent)
-            inputs = {key for control in controls for key in control['key'].split(',')}
+            if inputs is None or state:
+                controls, skipped = switches(path, source, selected, state or {}, current, mesh.parent)
+            else:
+                controls, skipped = [], False
+            control_keys = {key for control in controls for key in control['key'].split(',')}
             flags = current.flags.copy()
             if flags:
-                flags.update({key: selected[key] for key in inputs})
+                flags.update({key: selected[key] for key in control_keys})
             selected = rules.variables(source, selected, rules.dependencies(source)[1],
                                        current.aliases, flags)
             opacity = {}
             result = evaluate.Evaluation(source, rules.context(source, selected),
                                          locked=flags).run()
             body = evaluate.project(result, slots, opacity=opacity)
+            if any(draw.buffers for draw in result.draws):
+                try:
+                    selected_mesh = resources.selected_mesh(path, mesh, result.draws)
+                except ValueError:
+                    continue
+                if selected_mesh.short:
+                    selected_mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
+                if selected_mesh is not mesh:
+                    options = [(length, selected_mesh if item is mesh else item, text)
+                               for length, item, text in options]
+                    mesh = selected_mesh
             if not body and not (live and controls):
                 continue
             if not alternatives and not profiles:
@@ -354,9 +370,8 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                         extras[ident].extend(bindings.shared_atlases(
                             path, mesh, source, slots, candidates[ident]))
                     if plan and dependencies:
-                        plan['material_inputs'] = {k: selected[k] for k in inputs & dependencies}
-                commands = cover.color_inputs(path, mesh, source, body, folder, slots,
-                                              selected, partial=True, materials=materials,
+                        plan['material_inputs'] = {k: selected[k] for k in control_keys & dependencies}
+                commands = color_inputs(path, mesh, source, body, slots, selected, materials,
                                               extras=extras.get(cover.component_id(source), ())) if colored else None
                 if not commands:
                     colored = False
@@ -365,8 +380,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                     skipped = True
                 parts = {tuple(map(int, key.split())): component
                          for key, (component, _) in slots.items()}
-                buffers, commands = cover.attach_mesh(path, mesh, options, selected, commands,
-                                                      folder, colored, parts, materials, extras)
+                buffers = mesh
                 try:
                     if colored and buffers is mesh and linked:
                         if plan is None:
@@ -387,8 +401,8 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                         diffuse = materials[material][0]
                         if not diffuse or not diffuse.stem.lower().endswith('_d'):
                             continue
-                        resources = slots.get(f'{start} {count}', (None, {}))[1]
-                        for name in resources.values():
+                        bound = slots.get(f'{start} {count}', (None, {}))[1]
+                        for name in bound.values():
                             light = mesh.refs.get(name)
                             if (light and diffuse.parent == light.parent and
                                     light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
