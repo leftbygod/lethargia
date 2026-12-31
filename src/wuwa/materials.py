@@ -33,6 +33,37 @@ def component_maps(source, mesh, active):
     return candidates
 
 
+def foreign_filters(source):
+    """A global filter from a different mesh targets that mesh's native slots."""
+    objects = defaultdict(set)
+    for section in ini.program(source):
+        if section.component is not None and section.fields.get('hash'):
+            objects[section.file].add(section.fields['hash'])
+    owner = objects.get(getattr(source, 'file', ''))
+    if not owner:
+        return set()
+    return {ini.qualified(section) for section in ini.program(source)
+            if section.name.startswith('resource') and section.scope
+            and objects.get(section.file) and objects[section.file].isdisjoint(owner)}
+
+
+def surface_slots(bindings, refs):
+    """Use the active sheet's diffuse/normal pair before incidental shader inputs."""
+    numeric = [slot for slot in bindings if slot.isdecimal()]
+    names = {slot: refs[bindings[slot]].stem.lower() for slot in numeric if bindings[slot] in refs}
+    sheets = {name[:-1] for name in names.values() if name.endswith('n')}
+    def rank(slot):
+        name = names.get(slot, '')
+        if name.endswith('d') and name[:-1] in sheets:
+            return 0
+        if re.search(r'(?:diffuse|albedo|basecolor|_d\d*)$', name):
+            return 1
+        return 2
+    preferred = ['9', '1', '2', '0']
+    candidates = preferred + [slot for slot in numeric if slot not in preferred and rank(slot) < 2]
+    return sorted(candidates, key=rank)
+
+
 def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),visible=None):
     tex=d/'TexCoord.buf'
     if not tex:return
@@ -132,6 +163,7 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
     ordered=body.splitlines()
     cmds={}
     targets=defaultdict(set)
+    foreign=foreign_filters(s)
     for component,bound in slots.values():
         for slot,name in bound.items():
             if slot.startswith('filter'):
@@ -147,8 +179,12 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
         explicit_slots=[slot for slot in reversed(bindings) if slot in ('3','diffuse')]
         latest=next((slot for slot in reversed(bindings) if slot in ('3','diffuse') or slot.startswith('filter')),None)
         order=filtered+explicit_slots if latest in filtered else explicit_slots+filtered
-        for slot in [*order,'9','1','2','0']:
+        for slot in [*order,*surface_slots(bindings,refs)]:
             f=paths.get(refs.get(bindings.get(slot)))
+            if slot.startswith('filter') and bindings[slot] in foreign:
+                continue
+            if f and re.search(r'(?:shine|gloss|specular|glow|emissive|normalmap|lightmap|mask|roughness|metallic|_n|_l)$',f.stem.lower()):
+                continue
             # A global filter can be installed on every draw for one native texture.
             if f and len(targets.get((slot,bindings.get(slot)),()))>1:
                 match=re.match(r'(?:components?-|c=)(\d+(?:-\d+)*)\s',f.name.lower())

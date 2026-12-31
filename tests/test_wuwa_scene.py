@@ -16,6 +16,48 @@ from wuwa import ini, evaluate
 
 
 class SceneTests(unittest.TestCase):
+    def test_scoped_filter_and_sheet_materials(self):
+        from wuwa.scene import scenes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(('namespace = body\n' + source.read_text()).replace(
+                'ps-t3 = ref ResourceA', r'''hash = 12345678
+ps-t[FilterGlobal] = ref Resource\prop\map''').replace(
+                'ps-t3 = ref ResourceB', 'hash = 12345678\nrun = CommandListSheet') + '''
+[FilterGlobal]
+match_format = BC7_UNORM_SRGB
+[CommandListSheet]
+ps-t0 = ResourceNormal
+ps-t2 = ResourcePaint
+ps-t9 = ResourceGloss
+[ResourceNormal]
+filename = Textures/PN.dds
+[ResourcePaint]
+filename = Textures/PD.dds
+[ResourceGloss]
+filename = Textures/Shine.dds
+''')
+            for name in ('PN', 'PD', 'Shine'):
+                (source.parent / 'Textures' / (name + '.dds')).write_bytes(
+                    (source.parent / 'Textures/Two.dds').read_bytes())
+            (source.parent / 'prop.ini').write_text('''namespace = prop
+[TextureOverrideComponent0]
+hash = 87654321
+[ResourceMap]
+filename = Textures/One.dds
+''')
+            with patch.object(library, 'WU', root):
+                for live in (False, True):
+                    with contextlib.closing(scenes(mod, live=live)) as models:
+                        scene = next(models)
+                        self.assertEqual(scene.commands.splitlines(), ['0 6 0', '6 6 1'])
+                        self.assertEqual(scene.materials[1][0].name, 'PD.dds')
+
     def test_surface_pass_preserves_nested_user_conditions(self):
         source = """[TextureOverrideComponent0]
 run = CommandListSurface
