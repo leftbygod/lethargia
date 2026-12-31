@@ -1,0 +1,402 @@
+"""Shared WuWa scene preparation. Buffers live until the scene is consumed."""
+import array
+import contextlib
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import re
+import struct
+import tempfile
+
+import library
+import modelcover as cover
+import viewer_options
+import viewer_forms as forms
+import viewer_bindings as bindings
+import viewer_rules as rules
+from . import evaluate, ini
+from .state import switches
+
+
+def binding_id(slots, command, alpha):
+    component, bindings = slots[command]
+    return [component, sorted([k,v] for k,v in bindings.items()), alpha.get(command, 1)]
+
+
+def manifest(source, values, controls, slots, opacity, active):
+    if len(source) > 700_000:
+        return None
+    program = ini.encode(source)
+    if len(repr(program)) > 700_000:
+        return None
+    used = rules.dependencies(source)[1]
+    inputs = dict(values)
+    inputs.update({key: values[key] for control in controls for key in control['key'].split(',')})
+    refs = set()
+    cover.batches(source, values, active_refs=refs)
+    return dict(program=program, values=inputs, used=sorted(used), refs=sorted(refs),
+                slots={cmd: binding_id(slots, cmd, opacity) for cmd in slots},
+                active=sorted(active))
+
+
+def evaluate_plan(plan, controls, state, resident, offset=0):
+    values = plan['values'].copy()
+    for control in controls:
+        key = control['key']
+        if key in state:
+            names = control.get('local', key).split(',')
+            values.update(zip(names, map(float, control['states'][state[key]])))
+    source = ini.decode(plan['program'])
+    if any(values.get(k) != value for k, value in plan.get('material_inputs', {}).items()):
+        return
+    flags = plan.get('flags', {}) | plan.get('material_inputs', {})
+    values = rules.variables(source, values, set(plan['used']), plan.get('aliases'), flags)
+    slots, opacity = {}, {}
+    refs = set()
+    result = evaluate.Evaluation(source, rules.context(source, values), locked=flags).run()
+    evaluate.project(result, slots, refs, opacity)
+    if sorted(refs) != plan['refs']:
+        return
+    active = []
+    for command in slots:
+        start, count = map(int, command.split())
+        part = resident.get((start + offset, count))
+        if not part or not part['resident']:
+            return
+        if plan['slots'].get(command) != binding_id(slots, command, opacity):
+            return
+        active.append(part['start'])
+    return active
+
+
+def resident_selection(metadata, state):
+    """Evaluate the same declarative draw rules without reading a model or DDS."""
+    plan = metadata.get('plan')
+    if not plan:
+        return
+    resident = {(p['start'], p['count']): p for p in metadata['parts']}
+    controls = metadata['controls']
+    active = evaluate_plan(plan, [c for c in controls if 'local' not in c], state, resident)
+    if active is None:
+        return
+    for child in plan.get('children', ()):
+        scoped = [c for c in controls if c.get('scope') == child['scope']]
+        extra = evaluate_plan(child, scoped, state, resident, child['offset'])
+        if extra is None:
+            return
+        active.extend(extra)
+    active.extend(p['start'] for p in metadata['parts']
+                  if f"{p['start']} {p['count']}" not in plan['slots'])
+    return active
+
+
+def accessory_contact(primary, child):
+    """Prove a small unscoped mesh sits on this body's surface in bind pose."""
+    def points(mesh):
+        data = array.array('f', (mesh / 'Position.buf').read_bytes())
+        return list(zip(data[::3], data[1::3], data[2::3]))
+
+    body, detail = points(primary), points(child)
+    if not body or not detail or not all(math.isfinite(x) for pts in (body, detail) for p in pts for x in p):
+        return False
+    lo, hi = min(p[2] for p in body), max(p[2] for p in body)
+    height = hi - lo
+    low, high = min(p[2] for p in detail), max(p[2] for p in detail)
+    if height < 90 or low < lo or high > hi + height * .15 or high - low > height * .4:
+        return False
+    radius = height * .015
+    grid = {}
+    for point in body:
+        if low - radius <= point[2] <= high + radius:
+            cell = tuple(math.floor(n / radius) for n in point)
+            grid.setdefault(cell, []).append(point)
+    sample = detail[::max(1, len(detail) // 1024)]
+    contacts = 0
+    for point in sample:
+        x, y, z = (math.floor(n / radius) for n in point)
+        if any(math.dist(point, other) <= radius
+               for i in range(x-1, x+2) for j in range(y-1, y+2) for k in range(z-1, z+2)
+               for other in grid.get((i, j, k), ())):
+            contacts += 1
+    return contacts >= len(sample) * .25
+
+
+def anonymous_attachment(path, primary, source, mesh, text):
+    if primary.parent != path or mesh.parent == path or not mesh.parent.is_relative_to(path):
+        return False
+    if rules.namespace(text) or 'managed_slot_id' in text or 'managed_slot_id' in source:
+        return False
+    layouts = [forms.object_layout(s) for s in (source, text)]
+    if not all(layouts) or layouts[0][1] == layouts[1][1]:
+        return False
+    for layout in layouts:
+        if int(layout[1]) != sum(int(item[1]) for item in layout[2].values()):
+            return False
+    if len(layouts[0][2]) < 3 or len(layouts[1][2]) > 2:
+        return False
+    if not mesh.refs or not re.search(r'(?m)^[ \t]*\[key\w+\]', text):
+        return False
+    return accessory_contact(primary, mesh)
+
+
+def linked_parts(path, options, primary, source, values):
+    """Require a scoped link or a verified, physically attached local object."""
+    scope = rules.namespace(source)
+    if not (primary / 'TexCoord.buf'):
+        return
+    slot = values.get('managed_slot_id')
+    declarations = set(re.findall(r'(?m)^[ \t]*\[commandlist(\w+)\]', source))
+    size = (primary / 'Position.buf').stat().st_size
+    for length, mesh, text in options:
+        if mesh is primary or length > size * .25 or not (mesh / 'TexCoord.buf'):
+            continue
+        if not cover.component_id(text) or cover.component_id(text) == cover.component_id(source):
+            continue
+        if not scope:
+            if anonymous_attachment(path, primary, source, mesh, text):
+                yield mesh, text, rules.local_values(text, {})
+            continue
+        if slot is None or not re.search(r'(?m)^[ \t]*global\s+\$managed_slot_id\s*=', text):
+            continue
+        local = rules.local_values(text, values)
+        if local.get('managed_slot_id') != slot:
+            continue
+        links = re.findall(r'(?m)^[ \t]*run\s*=\s*commandlist\\' + re.escape(scope) + r'\\(\w+)', text)
+        if not declarations.intersection(links):
+            continue
+        if len(re.findall(r'(?m)^[ \t]*\[textureoverridecomponent\d+\]', text)) > 2:
+            continue
+        # Reject a second body, face, or a distant object in a different pose.
+        with (mesh / 'Position.buf').open('rb') as stream:
+            points = array.array('f', stream.read())
+        heights = points[2::3]
+        if not heights or min(heights) < 10 or max(heights) - min(heights) > 85:
+            continue
+        yield mesh, text, local
+
+
+def attach_linked(path, linked, state, paired, folder, commands,
+                  parts, materials, opacity, controls, plan):
+    """Join verified draw ranges with separate index and material namespaces."""
+    for child, text, local in linked:
+        scope = rules.namespace(text) or child.relative_to(path).as_posix()
+        prefix = scope + ':'
+        changes = {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
+        child_controls, _ = switches(path, text, local, changes, origin=child.parent)
+        if not rules.namespace(text) and not child_controls:
+            continue
+        local = rules.variables(text, local, rules.dependencies(text)[1])
+        slots, fades = {}, {}
+        cover.draw_batches(text, local, slots, fades)
+        active = set(slots)
+        catalog, catalog_fades = {}, {}
+        cover.batches(text, local, catalog, opacity=catalog_fades, all_ranges=True)
+        for command, item in catalog.items():
+            if item[0] is not None and command not in slots:
+                slots[command] = item
+                if command in catalog_fades:
+                    fades[command] = catalog_fades[command]
+        if not slots:
+            continue
+        extra = {}
+        rendered = cover.color_inputs(path, child, text, '\n'.join(slots), folder, slots, local,
+                                      first=max(materials, default=0), partial=True, materials=extra)
+        if not rendered:
+            continue
+        child_plan = manifest(text, local, child_controls, slots, fades, active)
+        if not child_plan:
+            continue
+        base = (paired / 'Index.buf').stat().st_size // 4
+        vertices = (paired / 'Position.buf').stat().st_size // 12
+        indices = array.array('I', (child / 'Index.buf').read_bytes())
+        if not indices or max(indices) >= (child / 'Position.buf').stat().st_size // 12:
+            continue
+        if base + len(indices) > 12000000 or vertices*12 + (child / 'Position.buf').stat().st_size > 24000000:
+            continue
+        # All buffer paths below belong to the worker's temporary folder.
+        if paired != folder:
+            for name in ('Position.buf', 'TexCoord.buf', 'Index.buf'):
+                (folder / name).write_bytes((paired / name).read_bytes())
+            paired = folder
+        for name in ('Position.buf', 'TexCoord.buf'):
+            with (folder / name).open('ab') as stream:
+                stream.write((child / name).read_bytes())
+        with (folder / 'Index.buf').open('ab') as stream:
+            array.array('I', (index + vertices for index in indices)).tofile(stream)
+        for line in rendered.splitlines():
+            start, count, material = map(int, line.split()[:3])
+            key = f'{start} {count}'
+            if key not in slots:
+                continue
+            command = f'{start+base} {count}'
+            commands += '\n' + command + ' ' + str(material)
+            parts[start+base, count] = scope + ':' + str(slots[key][0])
+            plan['slots'][command] = child_plan['slots'][key]
+            if key in active:
+                plan['active'].append(command)
+            if key in fades:
+                opacity[command] = fades[key]
+        for control in child_controls:
+            control['local'] = control['key']
+            control['key'] = prefix + control['key']
+            control['scope'] = scope
+        child_plan.update(scope=scope, offset=base)
+        plan.setdefault('children', []).append(child_plan)
+        controls.extend(child_controls)
+        materials.update(extra)
+        plan['files'].extend(str(f) for f in child.buffers.values() if f and f.is_relative_to(path))
+    return paired, commands
+
+
+@dataclass
+class Scene:
+    buffers: object
+    commands: str
+    parts: dict
+    materials: dict
+    color: bool
+    opacity: dict
+    masks: dict
+    controls: list
+    skipped: bool
+    plan: dict | None
+    origin: Path
+    count_forms: int
+    partial: bool
+    draws: tuple
+    diagnostics: frozenset
+
+
+def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
+    options, values, _ = inputs or cover.wuwa_inputs(path)
+    ordered = cover.ordered_meshes(options)
+    alternatives = forms.alternatives(ordered)
+    profile = None
+    if alternatives:
+        if not 0 <= form < len(alternatives):
+            raise ValueError('Form')
+        chosen, profile = alternatives[form]
+        excluded = {id(mesh) for mesh, _ in alternatives if mesh is not chosen}
+        options = [item for item in options if id(item[1]) not in excluded]
+        ordered = [item for item in ordered if item[1] is chosen]
+    candidates = cover.local_materials(path, options)
+    extras = {cover.component_id(source): bindings.referenced_extras(
+        source, mesh, candidates.get(cover.component_id(source), ()))
+        for _, mesh, source in options}
+    with contextlib.ExitStack() as stack:
+        for _, mesh, _ in options:
+            if mesh.short:
+                mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
+        for _, mesh, source in ordered:
+            slots = {}
+            selected = rules.local_values(source, values)
+            profiles = forms.banks(source, selected) if not alternatives else []
+            if profiles and form >= len(profiles):
+                continue
+            current = profile or (profiles[form] if profiles else forms.Profile())
+            selected.update(current.flags)
+            source = rules.sibling_bindings(path, mesh, source, selected)
+            controls, skipped = switches(path, source, selected, state or {}, current, mesh.parent)
+            inputs = {key for control in controls for key in control['key'].split(',')}
+            flags = current.flags.copy()
+            if flags:
+                flags.update({key: selected[key] for key in inputs})
+            selected = rules.variables(source, selected, rules.dependencies(source)[1],
+                                       current.aliases, flags)
+            opacity = {}
+            result = evaluate.Evaluation(source, rules.context(source, selected),
+                                         locked=flags).run()
+            body = evaluate.project(result, slots, opacity=opacity)
+            if not body and not (live and controls):
+                continue
+            if not alternatives and not profiles:
+                profiles = forms.hash_profiles(path, mesh, source, slots)
+                if profiles and form < len(profiles):
+                    current = profiles[form]
+            count_forms = len(alternatives or profiles) or 1
+            if form >= count_forms:
+                continue
+            active = set(slots)
+            linked = list(linked_parts(path, options, mesh, source, selected))
+            plan = None
+            if live and (controls or linked or count_forms > 1):
+                catalog, fades = {}, {}
+                cover.batches(source, selected, catalog, opacity=fades, all_ranges=True)
+                for command, item in catalog.items():
+                    if item[0] is not None and command not in slots:
+                        slots[command] = item
+                        if command in fades:
+                            opacity[command] = fades[command]
+                body = '\n'.join(slots)
+                plan = manifest(source, selected, controls, slots, opacity, active)
+                if plan is not None:
+                    if count_forms > 1:
+                        plan.update(aliases=current.aliases, flags=current.flags)
+                    files = [f for f in library.inis(path)]
+                    files.extend(mesh.images)
+                    files.extend(mesh.buffers.values())
+                    labels = viewer_options.metadata_file(path)
+                    if labels:
+                        files.append(labels)
+                    plan['files'] = [str(f) for f in dict.fromkeys(files) if f and f.is_relative_to(path)]
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                colored = color and bool(mesh / 'TexCoord.buf')
+                materials = {}
+                if colored:
+                    dependencies = bindings.resolve(path, mesh, source, selected, current, slots, options)
+                    ident = cover.component_id(source)
+                    if current.materials:
+                        for component, bound in slots.values():
+                            if component in current.materials and current.materials[component] in bound.values():
+                                bound['diffuse'] = current.materials[component]
+                    if not current.flags and not current.materials and candidates.get(ident):
+                        extras[ident].extend(bindings.shared_atlases(
+                            path, mesh, source, slots, candidates[ident]))
+                    if plan and dependencies:
+                        plan['material_inputs'] = {k: selected[k] for k in inputs & dependencies}
+                commands = cover.color_inputs(path, mesh, source, body, folder, slots,
+                                              selected, partial=True, materials=materials,
+                                              extras=extras.get(cover.component_id(source), ())) if colored else None
+                if not commands:
+                    colored = False
+                    commands = body
+                elif any('unresolved' in bound for _, bound in slots.values()):
+                    skipped = True
+                parts = {tuple(map(int, key.split())): component
+                         for key, (component, _) in slots.items()}
+                buffers, commands = cover.attach_mesh(path, mesh, options, selected, commands,
+                                                      folder, colored, parts, materials, extras)
+                try:
+                    if colored and buffers is mesh and linked:
+                        if plan is None:
+                            plan = manifest(source, selected, controls, slots, opacity, active)
+                            if plan is None:
+                                continue
+                            plan['files'] = []
+                        buffers, commands = attach_linked(
+                            path, linked, state or {}, buffers, folder,
+                            commands, parts, materials, opacity, controls, plan)
+                    if not live:
+                        plan = None
+                    masks = {}
+                    for line in commands.splitlines() if colored else ():
+                        start, count, material = map(int, line.split()[:3])
+                        if not material:
+                            continue
+                        diffuse = materials[material][0]
+                        if not diffuse or not diffuse.stem.lower().endswith('_d'):
+                            continue
+                        resources = slots.get(f'{start} {count}', (None, {}))[1]
+                        for name in resources.values():
+                            light = mesh.refs.get(name)
+                            if (light and diffuse.parent == light.parent and
+                                    light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
+                                masks.setdefault(material, {})[start] = light
+                                break
+                    yield Scene(buffers, commands, parts, materials, colored,
+                                opacity, masks, controls, skipped, plan, mesh.parent,
+                                count_forms, current.partial, tuple(result.draws),
+                                frozenset(result.diagnostics))
+                except (ValueError, struct.error):
+                    continue

@@ -181,7 +181,6 @@ function readModel(buffer, highlight) {
         if (reuse) {
             if (!previous.has(key)) throw new Error('mesh');
             next.set(id, previous.get(key));
-            previous.delete(key);
             continue;
         }
         const data = take(Uint8Array, width * height * 4);
@@ -230,7 +229,6 @@ window.restoreVariant = (generation, meta, highlight) => {
     const next = new Map();
     for (const texture of meta.textures) {
         next.set(texture.id, previous.get(texture.key));
-        previous.delete(texture.key);
     }
     bindParts(meta, next, previous, null, highlight);
     draw();
@@ -238,6 +236,7 @@ window.restoreVariant = (generation, meta, highlight) => {
 };
 
 function bindParts(meta, next, previous, geometry, highlight) {
+    for (const texture of next.values()) previous.delete(texture.userData.key);
     spare.clear();
     clearHighlight();
     const old = highlight ? new Map(parts.filter(mesh => mesh.visible).map(mesh =>

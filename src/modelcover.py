@@ -392,12 +392,16 @@ def build_preview(p,color,stamp):
   except OSError:pass
  return image
 
+@lru_cache(maxsize=24)
+def read_declarations(path,size,mtime):
+ return read(path).lower()
+
 def wuwa_inputs(p):
  docs=[];vals={};stamp=[]
  for f in inis(p):
   if f.stat().st_size>5000000:continue
-  safe(f,p);s=read(f).lower()
-  stamp.append(str(f.relative_to(p))+str(f.stat().st_mtime_ns))
+  safe(f,p);info=f.stat();s=read_declarations(f,info.st_size,info.st_mtime_ns)
+  stamp.append(str(f.relative_to(p))+str(info.st_mtime_ns))
   for k,v in re.findall(r'(?m)^\s*global\s+(?:persist\s+)?\$(\w+)\s*=\s*(-?\d+(?:\.\d+)?)',s):
    vals.setdefault(k,float(v))
   docs.append((f,s))
@@ -436,10 +440,7 @@ def build_wuwa(p,color,preview=None):
     dest=root/(hashlib.sha256((key+preview).encode()).hexdigest()+('-color' if color else '')+'.png')
   except (OSError,ValueError,TypeError):pass
  if dest.is_file() and dest.stat().st_size>8:return dest
- with contextlib.ExitStack() as stack:
-  for _,mesh,_ in options:
-   if mesh.short:mesh.expand_indices(P(stack.enter_context(tempfile.TemporaryDirectory())))
-  return render_options(p,color,options,vals,extras if color else {},root,dest,preview)
+ return render_options(p,color,options,vals,root,dest,preview)
 
 def ordered_meshes(options):
  # Prefer a complete portrait variant to a slightly larger body-only package.
@@ -454,26 +455,25 @@ def draw_batches(s,vals,slots,opacity=None):
   body=batches(s,dict(vals,swapvar=1),slots,opacity=opacity)
  return body
 
-def render_options(p,color,options,vals,extras,root,dest,preview=None):
- for args in ([],['--parts']):
-  for size,d,s in ordered_meshes(options):
-   slots={} if color else None
-   body=draw_batches(s,vals,slots)
-   if not body:continue
+def render_options(p,color,options,vals,root,dest,preview=None):
+ from wuwa.scene import scenes
+ with contextlib.closing(scenes(p,inputs=(options,vals,None),color=color)) as candidates:
+  for scene in candidates:
    try:
     with tempfile.TemporaryDirectory() as tmp:
      folder=P(tmp)
-     cmd=color_inputs(p,d,s,body,folder,slots,vals,extras=extras.get(component_id(s),())) if color else body
-     if not cmd:continue
-     render_dir,cmd=attach_mesh(p,d,options,vals,cmd,folder,color)
-     if isinstance(render_dir,MeshFiles):render_dir=render_dir.stage(folder,color)
-     flags=['--color',tmp,'--parts'] if color else args
-     res=subprocess.run([str(RENDERER),str(render_dir),*flags],input=cmd.encode(),capture_output=True,timeout=32,creationflags=subprocess.CREATE_NO_WINDOW)
+     render_dir=scene.buffers
+     if isinstance(render_dir,MeshFiles):render_dir=render_dir.stage(folder,scene.color)
+     if scene.color:
+      for index,(path,record,_) in scene.materials.items():
+       side=min(1<<(max(record[:2])-1).bit_length(),2048 if max(record[:2])>=4096 and index<=6 else 1024 if index<=16 else 512 if index<=96 else 256)
+       if not write_material(folder,index,decode_map(path,record,side,True),True):raise ValueError('Material')
+     for args in ([['--color',tmp,'--parts']] if scene.color else [[],['--parts']]):
+      res=subprocess.run([str(RENDERER),str(render_dir),*args],input=scene.commands.encode(),capture_output=True,timeout=32,creationflags=subprocess.CREATE_NO_WINDOW)
+      if not res.returncode and res.stdout.startswith(b'\x89PNG'):
+       if preview is not None and (not p.is_dir() or preview_stamp(p,color)!=preview):return
+       tmp=root/(uuid.uuid4().hex+'.tmp');tmp.write_bytes(res.stdout);os.replace(tmp,dest);return dest
    except (OSError,ValueError,RuntimeError,struct.error,subprocess.TimeoutExpired):continue
-   if not res.returncode and res.stdout.startswith(b'\x89PNG'):
-    if preview is not None and (not p.is_dir() or preview_stamp(p,color)!=preview):return
-    tmp=root/(uuid.uuid4().hex+'.tmp');tmp.write_bytes(res.stdout);os.replace(tmp,dest);return dest
-  if color:break
 
 
 def attach_mesh(p,d,options,vals,cmd,folder,color,parts=None,materials=None,extras=None):

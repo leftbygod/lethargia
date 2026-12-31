@@ -28,9 +28,10 @@ def local_values(source, values):
 
 def context(source, values):
     flags = dict.fromkeys(RUNTIME, 1)
-    for name in re.findall(r'(?m)^[ \t]*global\s+\$(active\d+)\b', source):
-        if re.search(r'(?m)^[ \t]*\$' + name + r'\s*=\s*1\b', source):
-            flags[name] = 1
+    for section in ini.own(source):
+        for command in section.commands:
+            if re.fullmatch(r'\$active\d+', command.op) and command.arg == '1':
+                flags[command.op[1:]] = 1
     return dict(values, **flags)
 
 
@@ -46,13 +47,20 @@ def valid_expression(expression):
 
 
 def conditional_values(source):
-    """Recognize complete literal if/else pairs, never imperative menu code."""
-    pattern = re.compile(
-        r'(?m)^[ \t]*if\s+([^;\r\n]+)\s*\n[ \t]*\$(\w+)\s*=\s*(-?\d+(?:\.\d+)?)\s*\n'
-        r'[ \t]*else\s*\n[ \t]*\$\2\s*=\s*(-?\d+(?:\.\d+)?)\s*\n[ \t]*endif\b')
-    for test, name, yes, no in pattern.findall(source):
-        if valid_expression(test) and name not in VAR.findall(test):
-            yield name, test, float(yes), float(no)
+    for section in ini.own(source):
+        commands = section.commands
+        for index in range(len(commands)-4):
+            test, yes, other, no, end = commands[index:index+5]
+            if (test.op != 'if' or other.op != 'else' or end.op != 'endif'
+                    or not yes.op.startswith('$') or yes.op != no.op):
+                continue
+            name = yes.op[1:]
+            if not valid_expression(test.arg) or name in VAR.findall(test.arg):
+                continue
+            try:
+                yield name, test.arg, float(yes.arg), float(no.arg)
+            except ValueError:
+                continue
 
 
 def dependencies(source):
@@ -99,7 +107,9 @@ def variables(source, values, used, aliases=None, flags=None):
     """Resolve unambiguous aliases and numeric boolean assignments in dependency order."""
     result = cover.derived_values(source, values)
     definitions = defaultdict(set)
-    for key, expr in ASSIGN.findall(source):
+    for key, expr in ((c.op[1:], c.arg) for section in ini.own(source)
+                      if not section.name.startswith('key') for c in section.commands
+                      if c.op.startswith('$')):
         if key in used and valid_expression(expr) and key not in VAR.findall(expr):
             definitions[key].add(expr.strip())
     conditional = defaultdict(list)

@@ -100,9 +100,14 @@ def lookup(sections, caller, name):
 
 
 def encode(source):
+    # Only declarations used by the live evaluator cross the process boundary.
+    allowed = ('if', 'elif', 'else', 'endif', 'run', 'drawindexed', 'ps-t', 'resource',
+               'this', 'vb', 'ib', 'match_format', 'blend', '$', 'local $')
+    sections = [s for s in program(source) if not s.name.startswith(('key', 'resource'))]
     return [getattr(source, 'file', ''), [
-        [s.file, s.scope, s.name, [[c.line, c.op, c.arg] for c in s.commands]]
-        for s in program(source)]]
+        [s.file, s.scope, s.name, [[c.line, c.op, c.arg] for c in s.commands
+                                   if c.op.startswith(allowed)]]
+        for s in sections]]
 
 
 def decode(data):

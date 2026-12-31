@@ -1,6 +1,7 @@
 """On-demand WuWa viewport with an isolated, local-only WebEngine profile."""
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QEvent, QFile, QFileSystemWatcher, QIODevice, QProcess, QTimer, QUrl, Qt
@@ -379,13 +380,16 @@ class Viewer(ResizeFrame, QDialog):
         cache = getattr(owner, 'viewer_cache', None)
         self.cached = cache if not self.view and not state and cache and cache[0] == self.key else None
         self.job = QProcess(QApplication.instance())
+        workspace = tempfile.TemporaryDirectory(prefix='lethargia-view-')
+        self.job.finished.connect(workspace.cleanup)
+        self.job.destroyed.connect(workspace.cleanup)
         self.job.finished.connect(self.prepared)
         self.job.finished.connect(self.job.deleteLater)
         self.job.errorOccurred.connect(self.process_error)
         args = [] if getattr(sys, 'frozen', False) else [str(Path(__file__).with_name('hub.py'))]
         cached_stamp = self.cached[1] if self.cached else '-'
         geometry = self.metadata['geometry'] if self.view else ''
-        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry, form=self.pending_form),
+        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry, form=self.pending_form, workspace=workspace.name),
                              separators=(',', ':'))
         self.job.start(sys.executable, args + ['--viewer-model', str(self.path), cached_stamp,
                                                str(quality), request])
