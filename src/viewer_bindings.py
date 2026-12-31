@@ -148,7 +148,8 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
             layout = alias_layout(operations)
         context = rules.context(source, values)
         affected = False
-        result = evaluate.Evaluation(source, context, formats=layout, locked=profile.flags).run()
+        locked = profile.flags.keys() - profile.adjustable
+        result = evaluate.Evaluation(source, context, formats=layout, locked=locked).run()
         for draw in result.draws:
             command = ranges.get(draw.origin) if ranges is not None else draw.key
             bound = dict(draw.bindings)

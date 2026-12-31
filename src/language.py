@@ -641,6 +641,11 @@ MESSAGES = {
  "Не удалось загрузить модель из этого мода.": "Could not load a model from this mod.",
  "Качество текстур. Максимум зависит от доступной памяти.": "Texture quality. The maximum depends on available memory.",
  "Текстуры лица или глаз отсутствуют. Показан условный материал.": "Face or eye textures are missing. An approximate material is shown.",
+ "Нет собственной цветовой привязки": "No local color binding",
+ "Есть данные, привязка неоднозначна или не поддерживается": "Data present, binding ambiguous or unsupported",
+ "Показан условный материал": "Approximate material shown",
+ "Назначение текстуры неизвестно": "Unknown texture assignment",
+ "Компоненты {parts} — {reason}": "Components {parts} — {reason}",
 }
 
 # Russian source strings are the keys. Only ambiguous captions need an explicit key.

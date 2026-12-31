@@ -7,8 +7,8 @@ import library
 import modelcover as cover
 from wuwa import ini, evaluate
 
-VAR = re.compile(r'\$(\w+)')
-TERM = r'!?\s*\$\w+(?:\s*(?:==|!=|>=|<=|>|<)\s*-?\d+(?:\.\d+)?)?'
+VAR = re.compile(r'\$(\w+|\\\w+(?:\\\w+)+)')
+TERM = r'!?\s*\$(?:\w+|\\\w+(?:\\\w+)+)(?:\s*(?:==|!=|>=|<=|>|<)\s*-?\d+(?:\.\d+)?)?'
 RUNTIME = {'active', 'activecharacter', 'object_detected', 'mod_enabled', 'modactive'}
 
 
@@ -18,6 +18,11 @@ def namespace(source):
 
 def local_values(source, values):
     result = values.copy()
+    scope = namespace(source)
+    if scope:
+        for key, value in values.items():
+            if key.startswith('\\'+scope+'\\') and key.rpartition('\\')[0][1:] == scope:
+                result[key.rpartition('\\')[2]] = value
     for name, value in ini.declarations(source):
         if re.fullmatch(r'-?\d+(?:\.\d+)?', value):
             result[name] = float(value)
@@ -64,51 +69,133 @@ def conditional_values(source):
                 continue
 
 
-def dependencies(source):
+def dependencies(source, appearance=False):
     """Trace guards and scalar dependencies through reachable command lists."""
     used = set()
     deps = defaultdict(set)
     sections = ini.program(source)
     seen = set()
-    pending = list(ini.own(source))
+    root = namespace(source)
+    if appearance:
+        from wuwa.materials import surface_slots
+        # A shader-only pass may use texture slots as temporary inputs.
+        # Its guards aren't visibility controls for the bind pose.
+        pending = [s for s in ini.own(source) if s.name.startswith('textureoverride')]
+        assets = {key: library.P(s.fields['filename']) for s in sections
+                  if s.name.startswith('resource') and s.fields.get('filename')
+                  for key in (s.name, ini.qualified(s))}
+        for _ in range(8):
+            before = len(assets)
+            assets.update({c.op: assets[c.arg.removeprefix('ref ')] for s in sections for c in s.commands
+                           if c.op.startswith('resource') and c.arg.removeprefix('ref ') in assets})
+            if before == len(assets):
+                break
+    else:
+        pending = [s for s in ini.own(source) if not s.name.startswith(
+            ('key', 'constants', 'resource', 'customshader', 'present', 'shaderoverride'))]
+    calls = defaultdict(set)
+    surfaces = set()
     while pending:
         section = pending.pop()
         if section in seen:
             continue
         seen.add(section)
         guards = []
+        effects = set()
+        blocked = []
+        local = {c.op[7:]: (section, c.op[7:]) for c in section.commands
+                 if c.op.startswith('local $')}
+        if appearance:
+            if (any(c.op == 'run' and c.arg.startswith('customshader') for c in section.commands)
+                    and not any(c.op == 'drawindexed' or
+                                (c.op == 'run' and c.arg.startswith('commandlist'))
+                                for c in section.commands)):
+                # Bindings used exclusively by a shader have no preview draw.
+                continue
+            stack = []
+            draws = set()
+            for item in section.commands:
+                if item.op == 'if':
+                    stack.append(item)
+                elif item.op in ('elif','else') and stack:
+                    stack[-1] = item
+                elif item.op == 'endif' and stack:
+                    stack.pop()
+                elif item.op == 'run' and item.arg.startswith('customshader') and stack:
+                    effects.add(stack[-1])
+                elif item.op == 'drawindexed':
+                    draws.update(stack)
+            effects -= draws
+        def references(text):
+            return {local.get(key, ini.variable(key, section.scope, root)) for key in VAR.findall(text)}
         for command in section.commands:
             op, arg = command.op, command.arg
             if op == 'if':
-                guards.append(set(VAR.findall(arg)))
+                guards.append(set() if command in effects else references(arg))
+                blocked.append(appearance and '->size' in arg and '||' not in arg)
             elif op == 'elif' and guards:
-                guards[-1].update(VAR.findall(arg))
+                if command not in effects:
+                    guards[-1].update(references(arg))
+                blocked[-1] = appearance and '->size' in arg and '||' not in arg
+            elif op == 'else' and blocked:
+                blocked[-1] = False
             elif op == 'endif' and guards:
                 guards.pop()
-            elif op.startswith(('drawindexed', 'ps-t', 'vb', 'ib', 'this', 'resource', 'run')):
+                blocked.pop()
+            elif any(blocked):
+                # The preview cannot read the size of an engine-generated
+                # buffer. A mandatory size test cannot enable this path.
+                continue
+            elif op.startswith(('drawindexed', 'ps-t', 'vb', 'ib', 'this')):
+                if appearance and op.startswith(('vb','ib','ps-t')) and arg.removeprefix('ref ') not in assets:
+                    continue
+                if appearance and re.fullmatch(r'ps-t\d+', op):
+                    name = arg.removeprefix('ref ')
+                    if op[4:] != '3' and op[4:] not in surface_slots({op[4:]: name}, assets):
+                        continue
+                surfaces.add(section)
                 used.update(*guards)
-                if op == 'run':
-                    target = ini.lookup(sections, section, arg)
-                    if target:
-                        pending.append(target)
+                if op.startswith('ps-t') and arg.removeprefix('ref ').startswith('resource'):
+                    used.add(arg.removeprefix('ref '))
+            elif op == 'run' and arg.startswith('commandlist'):
+                target = ini.lookup(source, section, arg)
+                if target:
+                    pending.append(target)
+                    if appearance:
+                        calls[target].add((section, frozenset().union(*guards)))
+                    else:
+                        used.update(*guards)
+            elif op.startswith('resource'):
+                deps[op].update(*guards)
+                deps[op].add(arg.removeprefix('ref '))
             elif op.startswith(('$', 'local $')) and not section.name.startswith('key'):
-                name = op.split('$', 1)[1]
-                deps[name].update(VAR.findall(arg))
+                key = op.split('$', 1)[1]
+                name = local.get(key, ini.variable(key, section.scope, root))
+                if appearance and ('[' in key or '[' in arg):
+                    continue
+                deps[name].update(references(arg))
                 deps[name].update(*guards)
+    while surfaces:
+        target = surfaces.pop()
+        for caller, guards in calls.pop(target, ()):
+            used.update(guards)
+            surfaces.add(caller)
     direct = set(used)
     for _ in range(16):
         previous = len(used)
         used.update(*(deps[key] for key in list(used) if key in deps))
         if len(used) == previous:
             break
-    return direct, used
+    return ({k for k in direct if isinstance(k, str) and not k.startswith('resource')},
+            {k for k in used if isinstance(k, str) and not k.startswith('resource')})
 
 
 def variables(source, values, used, aliases=None, flags=None):
     """Resolve unambiguous aliases and numeric boolean assignments in dependency order."""
     result = cover.derived_values(source, values)
     definitions = defaultdict(set)
-    for key, expr in ((c.op[1:], c.arg) for section in ini.own(source)
+    root = namespace(source)
+    for key, expr in ((ini.variable(c.op[1:], section.scope, root), c.arg) for section in ini.own(source)
                       if not section.name.startswith('key') for c in section.commands
                       if c.op.startswith('$')):
         if key in used and valid_expression(expr) and key not in VAR.findall(expr):
@@ -139,9 +226,9 @@ def variables(source, values, used, aliases=None, flags=None):
             if len(expressions) != 1:
                 continue
             expr = next(iter(expressions))
-            if not set(VAR.findall(expr)) <= result.keys():
+            if not {ini.variable(k, root, root) for k in VAR.findall(expr)} <= result.keys():
                 continue
-            value = evaluate.expression(expr, result)
+            value = evaluate.expression(expr, result, root, root=root)
             if value is None:
                 continue
             if result.get(key) != value:

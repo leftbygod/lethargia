@@ -5,14 +5,15 @@ from pathlib import Path
 import viewer_forms as forms
 import viewer_rules as rules
 import viewer_options
+from . import ini, evaluate
 
 def switches(path, source, values, state, profile=None, origin=None):
     """Only numeric cycles that affect a draw or a texture in this mesh."""
     from menu_maker import cycles
 
     profile = profile or forms.Profile()
-    _, used = rules.dependencies(source)
     scope = rules.namespace(source)
+    _, used = rules.dependencies(source, appearance=bool(scope or profile.adjustable))
     context = rules.context(source, values)
     controls = []
     display_targets = {name: target for target, name in profile.aliases.items()}
@@ -22,7 +23,8 @@ def switches(path, source, values, state, profile=None, origin=None):
     authored = viewer_options.parts(path)
     rows = cycles(path, preview=True, unsupported=unsupported, comments=comments, source=source)
     if origin is not None and not scope:
-        rows = [row for row in rows if Path(row[4]).parent == origin.relative_to(path)]
+        rows = [row for row in rows if Path(row[4]).parent == origin.relative_to(path)
+                or any(k.startswith('$\\') for k in row[2])]
     skipped = bool(unsupported)
     for row in forms.counters(source, profile):
         rows.append(row)
@@ -34,16 +36,17 @@ def switches(path, source, values, state, profile=None, origin=None):
     if len(rows) > 128:
         skipped = True
     for name, hot, keys, states, namespace, condition in rows[:128]:
-        if scope and namespace.lower() != scope and not namespace.lower().endswith('.ini'):
+        owner = namespace.lower() if not namespace.lower().endswith('.ini') else ''
+        names = [ini.variable(key[1:], owner, scope) for key in keys]
+        if profile.inactive.intersection(names) or (profile.flags.keys() & (set(names) - profile.adjustable)):
             continue
-        names = [key[1:] for key in keys]
-        if profile.inactive.intersection(names) or profile.flags.keys() & set(names):
+        if profile.adjustable and not set(names) <= profile.adjustable:
             continue
         targets = {re.sub(r'_f[12]$', '', key) for key in names}
         if not (targets | set(names)).intersection(used) or not set(names) <= values.keys():
             skipped = True
             continue
-        if not rules.guard(condition, context, scope):
+        if condition and not evaluate.expression(condition, context, owner, root=scope):
             skipped = True
             continue
         key = ','.join(names)

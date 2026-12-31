@@ -15,7 +15,7 @@ import viewer_bindings as bindings
 import viewer_rules as rules
 from . import evaluate, ini, resources
 from .state import switches
-from .materials import color_inputs
+from .materials import color_inputs, surface_diagnostics
 
 
 def binding_id(slots, command, alpha):
@@ -307,6 +307,7 @@ class Scene:
     partial: bool
     draws: tuple
     diagnostics: frozenset
+    issues: dict
 
 
 def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
@@ -387,7 +388,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             plan = None
             if live and (controls or linked or count_forms > 1):
                 catalog, fades = {}, {}
-                if not remapped and original:
+                if not remapped and original and len(source) <= 700_000:
                     all_draws = evaluate.Evaluation(source, rules.context(source, selected),
                                                     all_ranges=True, locked=flags).run()
                     evaluate.project(all_draws, catalog, opacity=fades)
@@ -412,7 +413,8 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                         plan['buffers'].update({key: list(map(list, original[0].buffers))
                                                 for key in catalog if key not in active})
                     if count_forms > 1:
-                        plan.update(aliases=current.aliases, flags=current.flags)
+                        plan.update(aliases=current.aliases, flags={
+                            k: v for k, v in current.flags.items() if k not in control_keys})
                     files = [f for f in library.inis(path)]
                     files.extend(mesh.images)
                     files.extend(mesh.buffers.values())
@@ -476,9 +478,10 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                                     light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
                                 masks.setdefault(material, {})[start] = light
                                 break
+                    issues = surface_diagnostics(source, mesh, slots, commands, materials) if colored else {}
                     yield Scene(buffers, commands, parts, materials, colored,
                                 opacity, masks, controls, skipped, plan, mesh.parent,
                                 count_forms, current.partial, original,
-                                frozenset(result.diagnostics))
+                                frozenset(result.diagnostics), issues)
                 except (ValueError, struct.error):
                     continue

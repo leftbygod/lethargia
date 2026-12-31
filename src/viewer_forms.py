@@ -18,6 +18,7 @@ class Profile:
     inactive: set = field(default_factory=set)
     materials: dict = field(default_factory=dict)
     partial: bool = False
+    adjustable: set = field(default_factory=set)
 
 
 def bank_branches(source):
@@ -41,6 +42,69 @@ def bank_branches(source):
                     branches[side][item.op[1:]] = item.arg[1:]
                 else:
                     break
+
+
+def exchanged_banks(source, values, used):
+    """Recognize a two-way scalar exchange and its matched save/restore route."""
+    scope = rules.namespace(source)
+    if not scope:
+        return []
+    sections = [s for s in ini.program(source) if s.scope == scope]
+    for exchange in sections:
+        if not exchange.name.startswith('commandlist'):
+            continue
+        commands = exchange.commands
+        pairs = {}
+        selector = None
+        for i, item in enumerate(commands):
+            key = item.op[1:]
+            if item.op.startswith('$') and item.arg.replace(' ', '') == '3-'+item.op:
+                selector = key
+            if i < 2:
+                continue
+            save, copy = commands[i-2:i]
+            if (save.op.startswith('$') and copy.op.startswith('$') and item.op.startswith('$')
+                    and copy.op[1:] in used and save.arg == copy.op and copy.arg == item.op
+                    and item.arg == save.op and {key, copy.op[1:]} <= values.keys()):
+                pairs[copy.op[1:]] = key
+        if len(pairs) < 2 or values.get(selector) not in (1, 2):
+            continue
+        if any(target == spare for target, spare in pairs.items()):
+            continue
+        # A temporary draw override must save the active value before loading
+        # the other bank and restore it from the very same array element.
+        saves = {}
+        restores = set()
+        for block in sections:
+            if not block.name.startswith('commandlist'):
+                continue
+            for item in block.commands:
+                if item.op[1:] in pairs and '[' in item.arg:
+                    restores.add((item.op, item.arg))
+            for prev, item in zip(block.commands, block.commands[1:]):
+                if (item.op[1:] in pairs and item.arg == '$'+pairs[item.op[1:]]
+                        and prev.arg == item.op and re.fullmatch(r'\$\w+\[\d+\]', prev.op)):
+                    saves[item.op] = prev.op
+        if sum((key, slot) in restores for key, slot in saves.items()) < 2:
+            continue
+        gates = set()
+        for block in sections:
+            if not any(c.op == 'run' and c.arg == exchange.name for c in block.commands):
+                continue
+            writes = {(c.op[1:], c.arg) for c in block.commands if c.op.startswith('$')}
+            gates.update(k for k, v in writes if v == '1' and (k, '0') in writes
+                         and values.get(k) == 0 and k not in used)
+        gates &= {k for s in sections if s.name.startswith('key')
+                  for k in rules.VAR.findall(s.fields.get('condition', ''))}
+        if len(gates) != 1:
+            continue
+        gate = gates.pop()
+        # Preview one chosen bank. The game selects it by observing multiple
+        # frames, which is unavailable in the bind pose.
+        return [Profile({selector: index, gate: 1, **{
+            target: values[spare] for target, spare in pairs.items() if index != values[selector]
+        }}, adjustable=set(pairs)) for index in (1, 2)]
+    return []
 
 
 def banks(source, values):
@@ -81,7 +145,7 @@ def banks(source, values):
         return [Profile(dict.fromkeys(flags, base + i),
                         {k: v[i] for k, v in pairs.items()},
                         {v[1-i] for v in pairs.values()}) for i in range(2)]
-    return []
+    return exchanged_banks(source, values, used)
 
 
 def counters(source, profile):
@@ -94,7 +158,7 @@ def counters(source, profile):
         fields = section.fields
         if 'run' not in fields or 'key' not in fields:
             continue
-        target = ini.lookup(ini.program(source), section, fields['run'])
+        target = ini.lookup(source, section, fields['run'])
         if not target:
             continue
         commands = target.commands

@@ -244,8 +244,8 @@ class Viewer(ResizeFrame, QDialog):
         self.quality.setCurrentIndex(getattr(owner, 'viewer_quality', 2))
         self.quality.activated.connect(self.start_load)
         actions.addWidget(self.quality)
-        self.approximation = label(layout, tr_msg('Текстуры лица или глаз отсутствуют. Показан условный материал.'),
-                                   'dim', True)
+        self.approximation = label(actions, 'ⓘ', 'dim')
+        self.approximation.setStyleSheet('font-size:18px')
         self.approximation.hide()
         self.reset = btn(actions, tr_msg('Сбросить вид'), self.reset_view)
         self.reset.setEnabled(False)
@@ -364,6 +364,7 @@ class Viewer(ResizeFrame, QDialog):
             if not self.restore_variant(state):
                 self.request(state)
             return
+        self.pending_visible = set(active)
         self.generation += 1
         self.pending = state
         self.applying = True
@@ -380,6 +381,7 @@ class Viewer(ResizeFrame, QDialog):
             if visible is None:
                 continue
             self.restoring = candidate
+            self.pending_visible = set(visible)
             self.generation += 1
             self.pending = state
             self.applying = True
@@ -521,8 +523,25 @@ class Viewer(ResizeFrame, QDialog):
         self.highlight.setVisible(bool(controls))
         self.toggle_panel()
         self.unsupported.setVisible(self.metadata['skipped'])
-        self.approximation.setVisible(any(t['fallback'] for t in self.metadata['textures']))
+        self.update_diagnostics()
         self.notice.setText(tr_msg('Только в 3D'))
+
+    def update_diagnostics(self):
+        messages = {
+            'unbound': tr_msg('Нет собственной цветовой привязки'),
+            'ambiguous': tr_msg('Есть данные, привязка неоднозначна или не поддерживается'),
+            'approximate': tr_msg('Показан условный материал'),
+            'unknown': tr_msg('Назначение текстуры неизвестно'),
+        }
+        issues = {}
+        for part in self.metadata['parts']:
+            if part['visible'] and part.get('issue') in messages:
+                component = part['component'] or '—'
+                issues.setdefault(part['issue'], set()).add(component)
+        self.approximation.setToolTip('\n'.join(
+            tr_msg('Компоненты {parts} — {reason}', parts=', '.join(sorted(parts)), reason=messages[key])
+            for key, parts in issues.items()))
+        self.approximation.setVisible(bool(issues))
 
     def bind_shortcuts(self):
         for shortcut in self.shortcuts:
@@ -611,9 +630,15 @@ class Viewer(ResizeFrame, QDialog):
         elif message == f'updated {self.generation}' and self.timeout.isActive():
             if self.restoring:
                 self.metadata = self.restoring
+                for part in self.metadata['parts']:
+                    part['visible'] = part['start'] in self.pending_visible
                 self.set_controls()
             elif self.assets.data is not None:
                 self.set_controls()
+            else:
+                for part in self.metadata['parts']:
+                    part['visible'] = part['start'] in self.pending_visible
+                self.update_diagnostics()
             self.finish_load()
         elif message == 'limit' and self.quality.currentIndex() > 0:
             self.quality.setCurrentIndex(self.quality.currentIndex() - 1)
@@ -661,6 +686,7 @@ class Viewer(ResizeFrame, QDialog):
         self.panel_button.hide()
         self.highlight.hide()
         self.unsupported.hide()
+        self.approximation.hide()
         self.status.setText(message if isinstance(message, str)
                             else tr_msg('Не удалось загрузить модель из этого мода.'))
         self.status.show()

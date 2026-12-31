@@ -239,14 +239,15 @@ def prepare(path, quality=4096, state=None, known=None, revision='', live=False,
                 return pack(scene.buffers, scene.commands, scene.parts, scene.materials,
                             scene.color, quality, scene.opacity, scene.masks, scene.controls,
                             scene.skipped, known or {}, revision, scene.plan, geometry,
-                            scene.origin, stream, scene.count_forms, scene.partial)
+                            scene.origin, stream, scene.count_forms, scene.partial, scene.issues)
             except (ValueError, struct.error):
                 continue
     raise ValueError('No usable WWMI mesh')
 
 
 def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
-         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False, count_forms=1, partial_forms=False):
+         controls, skipped, known, revision, plan=None, geometry='', origin=None, stream=False,
+         count_forms=1, partial_forms=False, issues=None):
     positions = (buffers / 'Position.buf').read_bytes()
     vertices = len(positions) // 12
     indices = array.array('I', (buffers / 'Index.buf').read_bytes())
@@ -301,6 +302,10 @@ def pack(buffers, commands, parts, materials, color, quality, opacity, masks,
         draws.append(dict(component=parts.get((start, count)), start=start, first=len(selected),
                           visible=visible,
                           count=count, material=material, opacity=alpha))
+        if issues and (start, count) in issues:
+            draws[-1]['issue'] = issues[start, count]
+        elif not material:
+            draws[-1]['issue'] = 'unknown'
         selected.extend(draw)
     textures = []
     identity = hashlib.sha256(repr((origin, list(ranges), vertices, color)).encode())

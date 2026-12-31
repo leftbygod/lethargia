@@ -16,7 +16,7 @@ FORMAT_TEST = re.compile(r'((?:ps-t|o)\d+)->format\s*={2,3}\s*(\d+)\b')
 POOL = re.compile(r'#poolmergedskeleton\[\$draw_instance_id\]\s*(==|!==|!=)\s*-1')
 
 
-def expression(text, values, scope='', slots=None, formats=None):
+def expression(text, values, scope='', slots=None, formats=None, root=None):
     """Unknown engine inputs propagate through three-valued boolean logic."""
     # A preview has one initialized skeleton, irrespective of the GPU pool.
     pool = POOL.fullmatch(text)
@@ -48,6 +48,8 @@ def expression(text, values, scope='', slots=None, formats=None):
             return None if value is None else not value
         if token.startswith('$'):
             key = token[1:]
+            if root is not None:
+                return values.get(ini.variable(key, scope, root))
             if key in values:
                 return values[key]
             if key.startswith('\\') and key.rpartition('\\')[0].strip('\\') == scope:
@@ -179,6 +181,7 @@ class Evaluation:
         self.source = source
         self.sections = ini.program(source)
         self.roots = ini.own(source)
+        self.scope = next((s.scope for s in self.roots if s.scope), '')
         self.values = dict(values)
         self.formats = formats or {}
         self.locked = set(locked)
@@ -252,7 +255,8 @@ class Evaluation:
         stack = stack + (section,)
         conditions = []
         enabled = True
-        local = {}
+        local = {ini.variable(c.op[7:], section.scope, self.scope): None
+                 for c in section.commands if c.op.startswith('local $')}
         for command in section.commands:
             self.steps += 1
             if self.steps > 250000 or len(self.draws) >= 8192:
@@ -269,7 +273,7 @@ class Evaluation:
                     self.diagnostics.add('orphan branch')
                     return
                 test = True if op == 'else' else expression(
-                    arg, self.values | local, section.scope, self.slots, self.formats)
+                    arg, self.values | local, section.scope, self.slots, self.formats, self.scope)
                 if test is None:
                     self.diagnostics.add(arg)
                 enabled = parent and available and bool(test)
@@ -331,11 +335,11 @@ class Evaluation:
                     self.draws.append(Draw(origin, self.component, start, count, base,
                                            tuple(self.bindings.items()), opacity, buffers))
             elif op.startswith(('$', 'local $')):
-                key = op.split('$', 1)[1]
+                key = ini.variable(op.split('$', 1)[1], section.scope, self.scope)
                 if key not in self.locked:
-                    result = expression(arg, self.values | local, section.scope, self.slots, self.formats)
+                    result = expression(arg, self.values | local, section.scope, self.slots, self.formats, self.scope)
                     if result is not None:
-                        (local if op.startswith('local ') else self.values)[key] = result
+                        (local if key in local else self.values)[key] = result
             elif op.startswith(('resource', 'ps-t', 'vb', 'ib', 'this')):
                 self.assign(section, op, arg)
         if conditions:

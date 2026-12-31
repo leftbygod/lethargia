@@ -47,21 +47,58 @@ def foreign_filters(source):
             and objects.get(section.file) and objects[section.file].isdisjoint(owner)}
 
 
+def surface_rank(name, sheets):
+    if name.endswith('d') and name[:-1] in sheets:
+        return 0
+    if re.search(r'(?:diffuse|albedo|basecolor|_d\d*)$', name):
+        return 1
+    return 2
+
+
 def surface_slots(bindings, refs):
     """Use the active sheet's diffuse/normal pair before incidental shader inputs."""
     numeric = [slot for slot in bindings if slot.isdecimal()]
     names = {slot: refs[bindings[slot]].stem.lower() for slot in numeric if bindings[slot] in refs}
     sheets = {name[:-1] for name in names.values() if name.endswith('n')}
     def rank(slot):
-        name = names.get(slot, '')
-        if name.endswith('d') and name[:-1] in sheets:
-            return 0
-        if re.search(r'(?:diffuse|albedo|basecolor|_d\d*)$', name):
-            return 1
-        return 2
+        return surface_rank(names.get(slot, ''), sheets)
     preferred = ['9', '1', '2', '0']
     candidates = preferred + [slot for slot in numeric if slot not in preferred and rank(slot) < 2]
     return sorted(candidates, key=rank)
+
+
+def surface_diagnostics(source, mesh, slots, commands, materials):
+    """Report only evidence already available to the material resolver."""
+    declared = defaultdict(list)
+    for section in ini.own(source):
+        if not section.name.startswith('resource'):
+            continue
+        filename = section.fields.get('filename', '').replace('\\','/').split('/')[-1]
+        match = re.match(r'(?:c=|components?-)(\d+(?:-\d+)*)\s', filename)
+        if match:
+            for component in match[1].split('-'):
+                declared[component].append(filename)
+    issues = {}
+    for line in commands.splitlines():
+        start, count, material = map(int, line.split()[:3])
+        key = start, count
+        if material:
+            if materials[material][0] is None:
+                issues[key] = 'approximate'
+            continue
+        component, bound = slots[f'{start} {count}']
+        names = declared[component]
+        if not bound and not names:
+            issues[key] = 'unbound' if component is not None else 'unknown'
+        elif not bound and all(re.search(r'\bf=\w+_unorm\b', name) and not name.endswith('.dds')
+                               for name in names):
+            issues[key] = 'unbound'
+        elif any(value in mesh.refs for value in bound.values()) or any(
+                path.name.lower() in names for path in mesh.refs.values()):
+            issues[key] = 'ambiguous'
+        else:
+            issues[key] = 'unknown'
+    return issues
 
 
 def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),visible=None):

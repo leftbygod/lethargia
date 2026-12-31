@@ -10,6 +10,7 @@ def cycles(p,preview=False,unsupported=None,comments=None,source=None):
              for s in {section.file:section for section in ini.program(source)}.values()]
  else:
   documents=[(f,read(f)) for f in inis(p)]
+ valid=[];qualified=set()
  for f,s in documents:
   if f.parent.name=='LethargiaPanel':continue
   try:
@@ -17,11 +18,18 @@ def cycles(p,preview=False,unsupported=None,comments=None,source=None):
   except ValueError:
    if unsupported is not None:unsupported.append(True)
    continue
+  scope=next((section.scope for section in sections if section.scope),'')
+  declared={key for key,_ in ini.declarations(s)}
+  qualified.update(ini.variable(key,scope,'') for key in declared if scope or key.startswith('\\'))
+  valid.append((f,sections,scope,declared))
+ for f,sections,scope,declared in valid:
   ns=next((section.authored_scope or section.scope for section in sections if section.scope),'')
   if not ns and preview:ns=str(f.relative_to(p))
   elif not ns:ns='Mods\\'+str(p.parent.relative_to(WU)/clean(p)/f.relative_to(p))
   if not ns or any(ord(c)<32 for c in ns):continue
-  declared={key for key,_ in ini.declarations(s)}
+  declared |= qualified
+  if scope:
+   declared |= {ini.variable(key,scope,scope) for key in qualified if key.startswith('\\'+scope+'\\')}
   for section in sections:
    if not section.name.startswith('key'):continue
    if unsupported is not None:unsupported.append(True)
@@ -29,7 +37,7 @@ def cycles(p,preview=False,unsupported=None,comments=None,source=None):
    data=dict(fields);targets=[(k,v) for k,v in fields if k.startswith('$')]
    if not targets or not data.get('key') or any(k not in ('key','type','back','condition','smart','wrap') and not k.startswith('$') for k,v in fields):continue
    if data.get('type') not in ('cycle','toggle') or data.get('wrap','true') in ('false','0'):continue
-   keys=tuple(k for k,v in targets)
+   keys=tuple('$'+ini.variable(k[1:],scope,scope) for k,v in targets)
    if len(set(keys))!=len(keys) or any(k[1:] not in declared for k in keys):continue
    cols=[tuple(x.strip() for x in v.split(',')) for k,v in targets]
    size=max(map(len,cols))

@@ -315,7 +315,7 @@ def wuwa_inputs(p):
   scope=next((section.scope for section in ini.own(source) if section.scope),'')
   for k,v in local_values(source,{}).items():
    vals.setdefault(k,v)
-   if scope:vals.setdefault('\\'+scope+'\\'+k,v)
+   if scope:vals.setdefault(ini.variable(k,scope,''),v)
  options=list(mesh_options(p,documents,asset_catalog(p)))
  return options,vals,stamp
 

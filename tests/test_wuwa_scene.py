@@ -16,6 +16,100 @@ from wuwa import ini, evaluate
 
 
 class SceneTests(unittest.TestCase):
+    def test_scoped_cycles_follow_only_reachable_names(self):
+        from wuwa.state import switches
+        from menu_maker import cycles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = r'''namespace = body
+[TextureOverrideComponent0]
+if $\one\show
+drawindexed = 3, 0, 0
+endif
+run = CommandList\two\draw
+'''
+            key = r'''namespace = {}
+[KeyShow]
+key = P
+type = cycle
+$\{}\show = 0,1
+'''
+            docs = [(root/'main.ini', body)]
+            for name in ('one', 'two', 'unused'):
+                docs.append((root/(name+'.ini'), key.format(name, name)))
+                docs.append((root/(name+'data.ini'), 'namespace = '+name+'''
+[Constants]
+global persist $show = 0
+[CommandListDraw]
+if $show
+drawindexed = 3, 3, 0
+endif
+'''))
+            source = ini.link(docs)[0][1]
+            self.assertEqual(len(cycles(root, preview=True, source=source)), 3)
+            values = {r'\one\show': 0, r'\two\show': 0, r'\unused\show': 0}
+            controls, _ = switches(root, source, values, {r'\two\show': 1})
+            self.assertEqual([c['key'] for c in controls], [r'\one\show', r'\two\show'])
+            self.assertEqual([d.first for d in evaluate.Evaluation(source, values).run().draws], [3])
+
+    def test_two_banks_require_matched_restore(self):
+        import viewer_forms
+        body = '''namespace = wardrobe
+[TextureOverrideComponent0]
+if $a
+drawindexed = 3, 0, 0
+endif
+if $b
+drawindexed = 3, 3, 0
+endif
+[KeyA]
+condition = $write
+key = X
+type = cycle
+$a = 0,1
+'''
+        route = '''namespace = wardrobe
+[CommandListAttach]
+$pool[0] = $a
+$a = $other_a
+$pool[1] = $b
+$b = $other_b
+[CommandListDetach]
+$a = $pool[0]
+$b = $pool[1]
+[CommandListSwap]
+$tmp = $a
+$a = $other_a
+$other_a = $tmp
+$tmp = $b
+$b = $other_b
+$other_b = $tmp
+$edit = 3 - $edit
+[CommandListFinish]
+$write = 0
+run = CommandListSwap
+$write = 1
+'''
+        values = dict(a=1, b=0, other_a=0, other_b=1, write=0, edit=1)
+        source = ini.link([('body', body), ('route', route)])[0][1]
+        profiles = viewer_forms.banks(source, values)
+        self.assertEqual([p.adjustable for p in profiles], [{'a','b'}, {'a','b'}])
+        self.assertEqual([[d.first for d in evaluate.Evaluation(source, values | p.flags).run().draws]
+                          for p in profiles], [[0], [3]])
+        broken = ini.link([('body', body), ('route', route.replace('$b = $pool[1]', ''))])[0][1]
+        self.assertFalse(viewer_forms.banks(broken, values))
+
+    def test_diagnostics_distinguish_color_binding_and_placeholder(self):
+        from wuwa.materials import surface_diagnostics
+        from types import SimpleNamespace
+        mesh = SimpleNamespace(refs={'resourcecoat': Path('coat.dds')})
+        slots = {'0 3': ('3', {}), '3 3': ('4', {'0': 'resourcecoat'}),
+                 '6 3': ('5', {}), '9 3': ('6', {'0': 'unknown'})}
+        issues = surface_diagnostics('', mesh, slots, '0 3 0\n3 3 0\n6 3 1\n9 3 0',
+                                     {1: (None, None, 'eye')})
+        self.assertEqual(issues, {(0,3): 'unbound', (3,3): 'ambiguous',
+                                  (6,3): 'approximate', (9,3): 'unknown'})
+
     def test_initially_hidden_mesh_keeps_controls_and_checked_geometry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

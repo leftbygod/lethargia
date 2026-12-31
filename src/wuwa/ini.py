@@ -1,6 +1,6 @@
 """Ordered, bounded INI declarations. No Python or shader execution."""
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import re
 
 
@@ -40,6 +40,15 @@ class Source(str):
         result.file = file
         return result
 
+    @cached_property
+    def calls(self):
+        index = {}
+        for section in self.sections:
+            if section.name.startswith('commandlist'):
+                for name in {section.name, qualified(section)}:
+                    index.setdefault(name, []).append(section)
+        return index
+
 
 @lru_cache(maxsize=12)
 def parse(text, file=''):
@@ -70,7 +79,7 @@ def parse(text, file=''):
             op, arg = line, ''
         else:
             op, sep, arg = line.partition('=')
-            if not sep and not re.fullmatch(r'(?:persist\s+global|global(?:\s+persist)?)\s+\$\w+', op):
+            if not sep and not re.fullmatch(r'(?:local|persist\s+global|global(?:\s+persist)?)\s+\$(?:\w+|\\\w+(?:\\\w+)+)', op):
                 continue
             op, arg = op.strip(), arg.strip()
         if op == 'namespace':
@@ -89,12 +98,20 @@ def parse(text, file=''):
     return tuple(sections)
 
 
+def variable(name, scope, root):
+    """Use short keys only inside the active object's namespace."""
+    if name.startswith('\\'):
+        owner, _, short = name.rpartition('\\')
+        return short if owner[1:] == root else name
+    return '\\' + scope + '\\' + name if scope and scope != root else name
+
+
 def declarations(source):
     for section in own(source):
         for command in section.commands:
-            match = re.fullmatch(r'(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+)', command.op)
+            match = re.fullmatch(r'(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+|\\\w+(?:\\\w+)+)', command.op)
             if match:
-                yield match[1], command.arg
+                yield variable(match[1], section.scope, section.scope), command.arg
 
 
 def components(source):
@@ -103,7 +120,6 @@ def components(source):
 
 def guarded(source, root):
     """Yield the enclosing predicates for each operation, following local calls."""
-    sections = program(source)
     budget = 250000
 
     def visit(section, outer, stack):
@@ -125,7 +141,7 @@ def guarded(source, root):
                 predicates = outer + tuple(guards)
                 yield command, predicates
                 if command.op == 'run' and command.arg.startswith('commandlist'):
-                    target = lookup(sections, section, command.arg)
+                    target = lookup(source, section, command.arg)
                     if target:
                         yield from visit(target, predicates, stack + (section,))
 
@@ -158,7 +174,8 @@ def qualified(section):
     return section.name
 
 
-def lookup(sections, caller, name):
+def lookup(source, caller, name):
+    sections = source.calls.get(name, ()) if isinstance(source, Source) else program(source)
     local = [s for s in sections if s.file == caller.file and s.name == name]
     if len(local) == 1:
         return local[0]
@@ -172,6 +189,22 @@ def encode(source):
     allowed = ('if', 'elif', 'else', 'endif', 'run', 'drawindexed', 'ps-t', 'resource',
                'this', 'vb', 'ib', 'match_format', 'blend', '$', 'local $')
     sections = [s for s in program(source) if not s.name.startswith(('key', 'resource'))]
+    if len(sections) > 512:
+        # A large multi-file mod can carry an entire in-game menu. Keep the
+        # local definitions plus only the command lists used across files.
+        pending = own(source)
+        reachable = set()
+        while pending:
+            section = pending.pop()
+            if section in reachable:
+                continue
+            reachable.add(section)
+            for command in section.commands:
+                if command.op == 'run' and command.arg.startswith('commandlist'):
+                    target = lookup(source, section, command.arg)
+                    if target:
+                        pending.append(target)
+        sections = [s for s in sections if s in reachable]
     return [getattr(source, 'file', ''), [
         [s.file, s.scope, s.name, [[c.line, c.op, c.arg] for c in s.commands
                                    if c.op.startswith(allowed)]]
