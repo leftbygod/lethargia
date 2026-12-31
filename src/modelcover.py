@@ -29,7 +29,7 @@ def batches(s,vals,slots=None,active_refs=None,opacity=None,all_ranges=False):
  result=evaluate.Evaluation(s,context(s,derived_values(s,vals)),all_ranges=all_ranges).run()
  return evaluate.project(result,slots,active_refs,opacity)
 
-from wuwa.resources import ASSET_EXTENSIONS, asset_catalog, resources, MeshFiles, mesh_options
+from wuwa.resources import ASSET_EXTENSIONS, asset_catalog, asset_lookup, resources, MeshFiles, mesh_options
 
 def texture_files(d,p):
  if isinstance(d,MeshFiles):
