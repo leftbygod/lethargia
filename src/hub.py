@@ -4,8 +4,12 @@ ROOT=Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve()
 if ROOT.name=='src':ROOT=ROOT.parent
 os.chdir(ROOT)
 if __name__=='__main__' and '--viewer-model' in sys.argv:
- import viewer_model
- viewer_model.run()
+ try:
+  import viewer_model
+  viewer_model.run()
+ except Exception:
+  # A non-zero exit is handled by Viewer.failed, including in windowed builds.
+  sys.exit(1)
  sys.exit()
 if __name__=='__main__' and '--preview-worker' in sys.argv:
  import preview_worker

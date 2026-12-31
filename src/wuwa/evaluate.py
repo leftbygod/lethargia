@@ -8,14 +8,20 @@ from . import ini
 FILTER_ROLE = re.compile(r'filter(?:_c\d+)?_([dlmn])(?:_|$)')
 COMPARE = {'==': operator.eq, '!=': operator.ne, '>': operator.gt,
            '<': operator.lt, '>=': operator.ge, '<=': operator.le}
-TOKEN = re.compile(r'\s*(\$\w[\w\\]*|\$\\[\w\\]+|ps-t\d+->format|ps->srv_type\(\d+\)|'
-                   r'ps-t\d+|o\d+|resource[\w\\.-]+|null|[-+]?(?:\d+(?:\.\d*)?|\.\d+)|'
+TOKEN = re.compile(r'\s*(\$\w[\w\\]*|\$\\[\w\\]+|(?:ps-t|o)\d+->(?:format|width|height)|ps->srv_type\(\d+\)|'
+                   r'ps-t\d+|o\d+|ps\b|resource[\w\\.-]+|null|[-+]?(?:\d+(?:\.\d*)?|\.\d+)|'
                    r'===|!==|==|!=|>=|<=|&&|\|\||[!<>()])')
 PRESENT = object()
+FORMAT_TEST = re.compile(r'((?:ps-t|o)\d+)->format\s*={2,3}\s*(\d+)\b')
+POOL = re.compile(r'#poolmergedskeleton\[\$draw_instance_id\]\s*(==|!==|!=)\s*-1')
 
 
 def expression(text, values, scope='', slots=None, formats=None):
     """Unknown engine inputs propagate through three-valued boolean logic."""
+    # A preview has one initialized skeleton, irrespective of the GPU pool.
+    pool = POOL.fullmatch(text)
+    if pool:
+        return pool[1] != '=='
     if len(text) > 2048:
         return None
     tokens = []
@@ -48,10 +54,17 @@ def expression(text, values, scope='', slots=None, formats=None):
                 key = key.rpartition('\\')[2]
             return values.get(key)
         if token.endswith('->format'):
-            value = (formats or {}).get(token[4:-8])
+            slot = token[:-8].removeprefix('ps-t')
+            value = (formats or {}).get(slot)
+            if value is None and formats:
+                return 0
             return int(value) if value is not None else None
+        if token.endswith(('->width', '->height')):
+            return 1024 if formats else None
         if token.startswith('ps->srv_type'):
             return int('ps-t' + token[13:-1] in slots) if slots is not None else None
+        if token == 'ps':
+            return 0 if formats else None
         if token == 'null':
             return False
         if token.startswith(('ps-t', 'o', 'resource')):
@@ -120,8 +133,50 @@ def bind(target, key, value):
         target[key] = value
 
 
+def pass_layouts(source, section):
+    """Bounded surface candidates from the predicates reachable by this draw.
+
+    Keep each signature intact. A user condition is evaluated by execute()
+    with the actual state, including in calls and local predicate aliases.
+    """
+    layouts = {}
+    predicates = set()
+    for command, guards in ini.guarded(source, section):
+        predicates.update(guards)
+        if command.op.startswith(('$', 'local $')):
+            predicates.add(command.arg)
+    for predicate in sorted(predicates):
+        # Expand a parenthesized alternative while retaining the surrounding
+        # conjunction. In particular a PS slot can have two valid formats.
+        clauses = [predicate]
+        for _ in range(4):
+            expanded = []
+            for clause in clauses:
+                group = re.search(r'\(([^()]*\|\|[^()]*)\)', clause)
+                if group:
+                    expanded.extend(clause[:group.start()] + item + clause[group.end():]
+                                    for item in group[1].split('||')[:4])
+                else:
+                    expanded.append(clause)
+            if expanded == clauses:
+                break
+            clauses = expanded[:8]
+        for clause in (item for group in clauses for item in group.split('||')):
+            tests = {slot.removeprefix('ps-t'): code for slot, code in FORMAT_TEST.findall(clause)}
+            if not tests:
+                continue
+            layouts[tuple(sorted(tests.items()))] = tests
+    # Prefer the surface pass over single-slot outline and effect passes.
+    ranked = sorted(layouts.values(), key=lambda layout: (
+        '99' in layout.values(), layout.get('0') != '91', layout.get('3') == '99',
+        sum(key.isdigit() and int(key) < 4 for key in layout), -len(layout)), reverse=True)
+    for layout in ranked[:8]:
+        yield layout
+
+
 class Evaluation:
     def __init__(self, source, values, formats=None, all_ranges=False, locked=()):
+        self.source = source
         self.sections = ini.program(source)
         self.roots = ini.own(source)
         self.values = dict(values)
@@ -150,15 +205,45 @@ class Evaluation:
             if not section.name.startswith('textureoverride') and not any(
                     c.op in ('drawindexed', 'run', 'this') for c in section.commands):
                 continue
-            self.component = section.component
-            self.slots = {key: PRESENT for key in ('o0', 'o1', 'o2', 'ps-t0', 'ps-t1', 'ps-t2', 'ps-t3')}
-            self.slots.update(self.generated)
-            self.initial = self.slots.copy()
-            self.initial_bindings = {}
-            self.aliases = {}
-            self.bindings = {}
-            self.execute(section, (), (), 1.0)
+            if self.formats or not section.name.startswith('textureoverride'):
+                self.execute_root(section)
+                continue
+            layouts = list(pass_layouts(self.source, section))
+            if not layouts:
+                self.execute_root(section)
+                continue
+            initial = self.values.copy()
+            start = len(self.draws)
+            best = None
+            prior_refs = self.refs.copy()
+            # Select one coherent execution, never splice bindings from two passes.
+            for layout in layouts:
+                self.formats = layout
+                self.values = initial.copy()
+                self.refs = prior_refs.copy()
+                self.execute_root(section)
+                draws = self.draws[start:]
+                del self.draws[start:]
+                score = (sum(d.count for d in draws if d.bindings),
+                         sum(d.count for d in draws), len(self.refs))
+                if best is None or score > best[0]:
+                    best = score, draws, self.values, self.refs
+            self.formats = {}
+            self.draws.extend(best[1])
+            self.values = best[2]
+            self.refs = best[3]
+            self.diagnostics.add('inferred surface pass')
         return self
+
+    def execute_root(self, section):
+        self.component = section.component
+        self.slots = {key: PRESENT for key in ('o0', 'o1', 'o2', 'ps-t0', 'ps-t1', 'ps-t2', 'ps-t3')}
+        self.slots.update(self.generated)
+        self.initial = self.slots.copy()
+        self.initial_bindings = {}
+        self.aliases = {}
+        self.bindings = {}
+        self.execute(section, (), (), 1.0)
 
     def execute(self, section, stack, trace, opacity):
         if len(stack) >= 24 or section in stack:
@@ -241,7 +326,8 @@ class Evaluation:
                 match = re.fullmatch(r'(\d+)\s*,\s*(\d+)\s*,\s*(-?\d+)', arg)
                 if match and int(match[1]):
                     count, start, base = map(int, match.groups())
-                    buffers = tuple((k, v) for k, v in self.slots.items() if k in ('ib', 'vb0', 'vb2'))
+                    buffers = tuple((k, self.slots[k]) for k in ('ib', 'vb0', 'vb2')
+                                    if k in self.slots and self.slots[k] is not PRESENT)
                     self.draws.append(Draw(origin, self.component, start, count, base,
                                            tuple(self.bindings.items()), opacity, buffers))
             elif op.startswith(('$', 'local $')):

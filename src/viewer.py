@@ -31,6 +31,25 @@ def register():
     QWebEngineUrlScheme.registerScheme(scheme)
 
 
+class ModelProcess(QProcess):
+    """Keep the worker's scratch files until this process has actually stopped."""
+    def __init__(self):
+        super().__init__(QApplication.instance())
+        workspace = tempfile.TemporaryDirectory(prefix='lethargia-view-', ignore_cleanup_errors=True)
+        self.workspace = workspace
+        self.finished.connect(self.release)
+        self.errorOccurred.connect(self.start_error)
+        self.destroyed.connect(lambda: workspace.cleanup())
+
+    def release(self):
+        self.workspace.cleanup()
+        self.deleteLater()
+
+    def start_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.release()
+
+
 class Assets(QWebEngineUrlSchemeHandler):
     def __init__(self, profile, data):
         super().__init__(profile)
@@ -379,24 +398,23 @@ class Viewer(ResizeFrame, QDialog):
         quality = (1024, 2048, 4096)[owner.viewer_quality]
         cache = getattr(owner, 'viewer_cache', None)
         self.cached = cache if not self.view and not state and cache and cache[0] == self.key else None
-        self.job = QProcess(QApplication.instance())
-        workspace = tempfile.TemporaryDirectory(prefix='lethargia-view-')
-        self.job.finished.connect(workspace.cleanup)
-        self.job.destroyed.connect(workspace.cleanup)
+        try:
+            self.job = ModelProcess()
+        except OSError:
+            return self.failed()
         self.job.finished.connect(self.prepared)
-        self.job.finished.connect(self.job.deleteLater)
         self.job.errorOccurred.connect(self.process_error)
         args = [] if getattr(sys, 'frozen', False) else [str(Path(__file__).with_name('hub.py'))]
         cached_stamp = self.cached[1] if self.cached else '-'
         geometry = self.metadata['geometry'] if self.view else ''
-        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry, form=self.pending_form, workspace=workspace.name),
+        request = json.dumps(dict(state=state, known=self.known, live=True, geometry=geometry,
+                                  form=self.pending_form, workspace=self.job.workspace.name),
                              separators=(',', ':'))
         self.job.start(sys.executable, args + ['--viewer-model', str(self.path), cached_stamp,
                                                str(quality), request])
 
     def process_error(self, error):
         if self.sender() is self.job and error == QProcess.FailedToStart:
-            self.job.deleteLater()
             self.job = None
             self.failed()
 
@@ -409,17 +427,27 @@ class Viewer(ResizeFrame, QDialog):
         data = job.readAllStandardOutput()
         if code or status != QProcess.NormalExit or data.size() < 64:
             return self.failed()
-        stamp = bytes(data[:64]).decode('ascii')
+        try:
+            stamp = bytes(data[:64]).decode('ascii')
+        except UnicodeError:
+            return self.failed()
         if data.size() == 64:
             if not self.cached or self.cached[1] != stamp:
                 return self.failed()
             data = self.cached[2]
         else:
             data.remove(0, 64)
-            if not self.view and not self.pending:
-                self.parent().viewer_cache = (self.key, stamp, data) if data.size() <= 48 * 1024**2 else None
         length = int.from_bytes(bytes(data[:4]), 'little')
-        self.metadata = json.loads(bytes(data[4:4+length]))
+        try:
+            metadata = json.loads(bytes(data[4:4+length]))
+        except (ValueError, RecursionError):
+            return self.failed()
+        if (not isinstance(metadata, dict) or length + 4 > data.size()
+                or not {'geometry', 'parts', 'controls', 'textures'} <= metadata.keys()):
+            return self.failed()
+        self.metadata = metadata
+        if not self.view and not self.pending:
+            self.parent().viewer_cache = (self.key, stamp, data) if data.size() <= 48 * 1024**2 else None
         self.metadata['form_index'] = self.pending_form
         count = self.metadata.get('forms', 1)
         if self.form.count() != count:

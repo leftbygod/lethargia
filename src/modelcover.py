@@ -89,7 +89,7 @@ def shared_materials(p,ids):
      for f,_ in resources(source,asset_catalog(sibling),document.parent.relative_to(sibling)).values():
       if f.suffix.lower()=='.dds':maps[f]=None
     for f in itertools.islice(maps,512):
-     if not re.fullmatch(r'components?-(?:[0125678]|0-2) t=[0-9a-f]{8}(?:\.\d+)?\.dds',f.name,re.I):continue
+     if not re.fullmatch(r'(?:components?-(?:[0125678]|0-2) t=[0-9a-f]{8}(?:\.\d+)?|c=\d+ f=bc[137]_unorm_srgb t=[0-9a-f]{8} d=[0-9a-f]{16})\.dds',f.name,re.I):continue
      safe(f,sibling)
      found.setdefault(key,[]).append(f)
   except (OSError,ValueError):continue
@@ -357,7 +357,13 @@ def ordered_meshes(options):
  # Prefer a complete portrait variant to a slightly larger body-only package.
  def rank(o):
   size,d,s=o
-  return size*(1.12 if any(c.component in ('6','7') for c in ini.components(s)) else 1)
+  components=ini.components(s)
+  head=any(c.component in ('6','7') for c in components)
+  # A directly bound body surface is stronger evidence than a slightly
+  # larger alternate mesh with only unrelated standalone overrides.
+  bound=sum(any(c.op.startswith('ps-t') and c.arg.removeprefix('ref ') in d.refs
+                for c in section.commands) for section in components)
+  return size*(1.12 if head else 1)*(1.12 if bound>=3 else 1)
  return sorted(options,key=rank,reverse=True)[:12]
 
 def draw_batches(s,vals,slots,opacity=None):
@@ -376,7 +382,10 @@ def render_options(p,color,options,vals,root,dest,preview=None):
      render_dir=scene.buffers
      if isinstance(render_dir,MeshFiles):render_dir=render_dir.stage(folder,scene.color)
      if scene.color:
-      for index,(path,record,_) in scene.materials.items():
+      for index,(path,record,role) in scene.materials.items():
+       if not path:
+        if not write_material(folder,index,neutral_material(role)):raise ValueError('Material')
+        continue
        side=min(1<<(max(record[:2])-1).bit_length(),2048 if max(record[:2])>=4096 and index<=6 else 1024 if index<=16 else 512 if index<=96 else 256)
        if not write_material(folder,index,decode_map(path,record,side,True),True):raise ValueError('Material')
      for args in ([['--color',tmp,'--parts']] if scene.color else [[],['--parts']]):

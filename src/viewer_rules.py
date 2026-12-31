@@ -26,11 +26,14 @@ def local_values(source, values):
 
 def context(source, values):
     flags = dict.fromkeys(RUNTIME, 1)
+    # Preview the character in the world with neither of the game menus open.
+    flags.update({r'\wwmiv1\enable_mods': 1, r'\wwmiv1\in_character_menu': 0,
+                  r'\wwmiv1\in_dressing_room': 0})
     for section in ini.own(source):
         for command in section.commands:
             if re.fullmatch(r'\$active\d+', command.op) and command.arg == '1':
                 flags[command.op[1:]] = 1
-    return dict(values, **flags)
+    return {**values, **flags}
 
 
 def guard(condition, values, scope):

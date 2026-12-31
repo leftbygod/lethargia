@@ -58,6 +58,10 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
     if any(values.get(k) != value for k, value in plan.get('material_inputs', {}).items()):
         return
     flags = plan.get('flags', {}) | plan.get('material_inputs', {})
+    for control in controls:
+        for key in control.get('local', control['key']).split(','):
+            if key in values:
+                flags[key] = values[key]
     values = rules.variables(source, values, set(plan['used']), plan.get('aliases'), flags)
     slots, opacity = {}, {}
     refs = set()
@@ -101,7 +105,7 @@ def resident_selection(metadata, state):
     return active
 
 
-def accessory_contact(primary, child):
+def accessory_contact(primary, child, managed=False):
     """Prove a small unscoped mesh sits on this body's surface in bind pose."""
     def points(mesh):
         data = array.array('f', (mesh / 'Position.buf').read_bytes())
@@ -113,7 +117,7 @@ def accessory_contact(primary, child):
     lo, hi = min(p[2] for p in body), max(p[2] for p in body)
     height = hi - lo
     low, high = min(p[2] for p in detail), max(p[2] for p in detail)
-    if height < 90 or low < lo or high > hi + height * .15 or high - low > height * .4:
+    if height < 90 or low < lo or high > hi + height * .15 or high - low > height * (.62 if managed else .4):
         return False
     radius = height * .015
     grid = {}
@@ -129,7 +133,7 @@ def accessory_contact(primary, child):
                for i in range(x-1, x+2) for j in range(y-1, y+2) for k in range(z-1, z+2)
                for other in grid.get((i, j, k), ())):
             contacts += 1
-    return contacts >= len(sample) * .25
+    return contacts >= len(sample) * (.10 if managed else .25)
 
 
 def anonymous_attachment(path, primary, source, mesh, text):
@@ -158,12 +162,14 @@ def linked_parts(path, options, primary, source, values):
     slot = values.get('managed_slot_id')
     declarations = {ini.qualified(s) for s in ini.own(source) if s.name.startswith('commandlist')}
     size = (primary / 'Position.buf').stat().st_size
+    attached = set()
+    limit = .35 if not scope and slot is not None else .25
     for length, mesh, text in options:
-        if mesh is primary or text is source or length > size * .25 or not (mesh / 'TexCoord.buf'):
+        if mesh is primary or text is source or length > size * limit or not (mesh / 'TexCoord.buf'):
             continue
         if not cover.component_id(text) or cover.component_id(text) == cover.component_id(source):
             continue
-        if not scope:
+        if not scope and slot is None:
             if anonymous_attachment(path, primary, source, mesh, text):
                 yield mesh, text, rules.local_values(text, {})
             continue
@@ -173,7 +179,7 @@ def linked_parts(path, options, primary, source, values):
         if local.get('managed_slot_id') != slot:
             continue
         links = {c.arg for s in ini.own(text) for c in s.commands if c.op == 'run'}
-        if not declarations.intersection(links):
+        if scope and not declarations.intersection(links):
             continue
         if len(ini.components(text)) > 2:
             continue
@@ -183,6 +189,23 @@ def linked_parts(path, options, primary, source, values):
         heights = points[2::3]
         if not heights or min(heights) < 10 or max(heights) - min(heights) > 85:
             continue
+        if not scope:
+            # A managed head attachment can have a separate object hash and
+            # no command-list link. Exclude duplicate copies of the same mesh.
+            if rules.namespace(text) or not mesh.parent.is_relative_to(path):
+                continue
+            if not accessory_contact(primary, mesh, managed=True):
+                continue
+            # A second object may reuse the same GUID with mismatched buffers.
+            # Check its actual active ranges before reserving the attachment.
+            draws = evaluate.Evaluation(text, rules.context(text, local)).run().draws
+            indices = (mesh / 'Index.buf').stat().st_size // (2 if mesh.short else 4)
+            if not draws or any(d.first + d.count > indices for d in draws):
+                continue
+            guid = local.get('object_guid')
+            if guid is None or guid in attached:
+                continue
+            attached.add(guid)
         yield mesh, text, local
 
 
@@ -203,8 +226,11 @@ def attach_linked(path, linked, state, paired, folder, commands,
         evaluate.project(result, slots, opacity=fades)
         active = set(slots)
         catalog, catalog_fades = {}, {}
-        if not remapped:
+        if not remapped and child_controls:
             cover.batches(text, local, catalog, opacity=catalog_fades, all_ranges=True)
+            limit = (child / 'Index.buf').stat().st_size // 4
+            catalog = {key: value for key, value in catalog.items()
+                       if sum(map(int, key.split())) <= limit}
         for command, item in catalog.items():
             if item[0] is not None and command not in slots:
                 slots[command] = item
@@ -214,7 +240,7 @@ def attach_linked(path, linked, state, paired, folder, commands,
             continue
         extra = {}
         rendered = color_inputs(path, child, text, '\n'.join(slots), slots, local, extra,
-                                first=max(materials, default=0))
+                                first=max(materials, default=0), active=result.refs, visible=active)
         if not rendered:
             continue
         child_plan = manifest(text, local, child_controls, slots, fades, active)
@@ -309,19 +335,25 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             current = profile or (profiles[form] if profiles else forms.Profile())
             selected.update(current.flags)
             source = rules.sibling_bindings(path, mesh, source, selected)
-            if inputs is None or state:
-                controls, skipped = switches(path, source, selected, state or {}, current, mesh.parent)
-            else:
-                controls, skipped = [], False
+            controls, skipped = switches(path, source, selected, state or {}, current, mesh.parent)
             control_keys = {key for control in controls for key in control['key'].split(',')}
             flags = current.flags.copy()
-            if flags:
-                flags.update({key: selected[key] for key in control_keys})
+            flags.update({key: selected[key] for key in control_keys})
             selected = rules.variables(source, selected, rules.dependencies(source)[1],
                                        current.aliases, flags)
             opacity = {}
             result = evaluate.Evaluation(source, rules.context(source, selected),
                                          locked=flags).run()
+            # Texture-only documents in the same folder can bind the original
+            # object's resources with standalone this overrides.
+            for file in {s.file for s in ini.program(source) if s.file != source.file
+                         and Path(s.file).parent == Path(source.file).parent
+                         and s.name.startswith('textureoverride') and 'this' in s.fields}:
+                secondary = ini.Source('', ini.program(source), file)
+                if ini.components(secondary):
+                    continue
+                context = rules.context(secondary, rules.local_values(secondary, selected))
+                result.refs.update(evaluate.Evaluation(secondary, context).run().refs)
             original = tuple(result.draws)
             try:
                 mesh, result.draws, remapped = resources.geometry(
@@ -330,6 +362,9 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                 continue
             body = evaluate.project(result, slots, opacity=opacity)
             if not body and not (live and controls):
+                continue
+            limit = (mesh / 'Index.buf').stat().st_size // 4
+            if any(d.first + d.count > limit for d in result.draws):
                 continue
             if not alternatives and not profiles:
                 profiles = forms.hash_profiles(path, mesh, source, slots)
@@ -348,7 +383,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                                                     all_ranges=True, locked=flags).run()
                     evaluate.project(all_draws, catalog, opacity=fades)
                     for draw in all_draws.draws:
-                        if draw.base or draw.buffers != original[0].buffers:
+                        if draw.base or draw.buffers != original[0].buffers or draw.first + draw.count > limit:
                             catalog.pop(draw.key, None)
                 for command, item in catalog.items():
                     if item[0] is not None and command not in slots:
@@ -391,7 +426,8 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                     if plan and dependencies:
                         plan['material_inputs'] = {k: selected[k] for k in control_keys & dependencies}
                 commands = color_inputs(path, mesh, source, body, slots, selected, materials,
-                                              extras=extras.get(cover.component_id(source), ())) if colored else None
+                                              extras=extras.get(cover.component_id(source), ()),
+                                              active=result.refs, visible=active) if colored else None
                 if not commands:
                     colored = False
                     commands = body

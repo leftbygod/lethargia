@@ -158,6 +158,13 @@ def mesh_options(root, docs, files):
         mesh = make_mesh(root, entries, bound)
         if not mesh:
             continue
+        # Some exporters leave original atlases in Textures but omit the
+        # Resource declaration. Index only the mesh's own texture directory.
+        texture_dir = mesh.parent / 'Textures'
+        declared = set(mesh.images)
+        mesh.images.extend(path for path in files.values()
+                           if path.parent == texture_dir and path.suffix.lower() == '.dds'
+                           and path not in declared)
         draws = [c for s in sections for c in s.commands if c.op == 'drawindexed']
         if len(draws) == 1 and draws[0].arg == 'auto':
             count = (mesh / 'Index.buf').stat().st_size // (2 if mesh.short else 4)
@@ -171,6 +178,7 @@ def mesh_options(root, docs, files):
 
 def draw_mesh(root, mesh, draw, cache):
     """Resolve each draw against the defaults of its own document."""
+    # Shape-keyed RW copies have no on-disk buffer. Use the authored bind pose.
     bindings = mesh.defaults | dict(draw.buffers)
     key = tuple(bindings.get(slot) for slot in ('vb0', 'ib', 'vb2'))
     if key not in cache:
@@ -178,6 +186,7 @@ def draw_mesh(root, mesh, draw, cache):
         if selected is None:
             raise ValueError('Missing draw buffer')
         selected.refs.update(mesh.refs)
+        selected.images = mesh.images
         cache[key] = selected
     return cache[key]
 

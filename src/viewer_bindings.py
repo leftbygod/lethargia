@@ -116,7 +116,15 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
     for section in ini.components(source):
         comp = section.component
         operations = list(ini.guarded(source, section))
-        aliases = {c.op for c, _ in operations if c.op.startswith('resource') and c.arg.startswith('ref ')}
+        # A saved engine slot restored after a draw is not a material alias.
+        aliases = {c.op for c, _ in operations if c.op.startswith('resource')
+                   and c.arg.removeprefix('ref ') in mesh.refs}
+        for _ in range(8):
+            previous = len(aliases)
+            aliases.update(c.op for c, _ in operations if c.op.startswith('resource')
+                           and c.arg.removeprefix('ref ') in aliases)
+            if len(aliases) == previous:
+                break
         layout = surface_layout(operations, signals)
         if layout is None:
             for command, (component, _) in slots.items():
@@ -132,14 +140,12 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
                            if c.op.startswith('ps-t'))
             if not indirect and not explicit:
                 continue
+            # The common evaluator already selected the surface signature.
+            # Replaying with a partial layout can remove an active binding.
+            dependencies.update(binding_inputs(operations, profile))
+            if not indirect:
+                continue
             layout = alias_layout(operations)
-            if not layout and explicit and not indirect:
-                # A diffuse dHash filter is explicit evidence of the map role.
-                # Only allow the format check surrounding that filter.
-                layout = {slot: code for _, guards in operations for guard in guards
-                          for slot, code in FORMAT.findall(guard) if code == '99'}
-        if not layout and not indirect:
-            continue
         context = rules.context(source, values)
         affected = False
         result = evaluate.Evaluation(source, context, formats=layout, locked=profile.flags).run()
@@ -157,7 +163,7 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
                              if k in bound and bound[k] in mesh.refs), None)
             if name:
                 slots[command] = comp, dict(bound, diffuse=name)
-            elif multi_pass or indirect:
+            elif multi_pass:
                 slots[command] = comp, {'unresolved': ''}
             else:
                 continue
@@ -290,9 +296,7 @@ def shared_atlases(root, mesh, source, slots, candidates):
         except (OSError, ValueError):
             continue
     verified = defaultdict(list)
-    for (comp, _), group in groups.items():
-        if len({item[0] for item in group}) < 2:
-            continue
+    for (comp, native), group in groups.items():
         target = indexed_uv(mesh, missing[comp])
         if not target:
             continue
@@ -300,6 +304,13 @@ def shared_atlases(root, mesh, source, slots, candidates):
         identical = defaultdict(dict)
         for sibling, other, command, path in group:
             data = indexed_uv(other, command)
+            # A self-describing face atlas carries the native filter dHash.
+            # Require identical ordered UVs, not just overlapping samples.
+            if (data == target and path.stem.lower().endswith(' d='+native)
+                    and re.fullmatch(r'c='+comp+r' f=bc[137]_unorm_srgb t=[0-9a-f]{8} d=[0-9a-f]{16}',path.stem.lower())):
+                record = cover.dds_record(path, sibling)
+                if record and cover.classify_map(cover.decode_map(path, record, 64)) == 'face':
+                    verified[comp].append(path)
             if not data or not points <= {data[i:i+4] for i in range(0, len(data), 4)}:
                 continue
             with path.open('rb') as stream:
@@ -308,4 +319,4 @@ def shared_atlases(root, mesh, source, slots, candidates):
         for copies in identical.values():
             if len(copies) >= 2:
                 verified[comp].append(min(copies.values(), key=lambda p: len(p.name)))
-    return [paths[0] for paths in verified.values() if len(paths) == 1]
+    return [paths[0] for paths in verified.values() if len(set(paths)) == 1]

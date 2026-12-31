@@ -1,3 +1,4 @@
+import contextlib
 import json
 from pathlib import Path
 import struct
@@ -15,6 +16,67 @@ from wuwa import ini, evaluate
 
 
 class SceneTests(unittest.TestCase):
+    def test_surface_pass_preserves_nested_user_conditions(self):
+        source = """[TextureOverrideComponent0]
+run = CommandListSurface
+if $enabled
+    if ps-t1->format == 99 && ps-t2->format == 87
+        run = CommandListGeometry
+    else
+        drawindexed = 3, 0, 0
+    endif
+endif
+if $unknown && ps-t1->format == 99
+    drawindexed = 3, 6, 0
+endif
+[CommandListSurface]
+ResourceSaved = ref ps-t1
+local $main = o0->format == 10 && ps-t1->format == 99 && ps-t2->format == 87
+if $main
+    if $style == 1
+        ps-t[Filter_C0_D_123] = ref ResourceB
+    else
+        ps-t[Filter_C0_D_123] = ref ResourceA
+    endif
+elif ps-t0->format == 99
+    ps-t[Filter_C0_D_123] = ref ResourceOutline
+endif
+[CommandListGeometry]
+drawindexed = 3, 0, 0
+ps-t1 = ref ResourceSaved
+"""
+        for style, name in enumerate(('resourcea', 'resourceb')):
+            result = evaluate.Evaluation(source, {'enabled': 1, 'style': style}).run()
+            self.assertEqual([(d.first, dict(d.bindings)) for d in result.draws],
+                             [(0, {'diffuse': name})])
+            self.assertIn('inferred surface pass', result.diagnostics)
+        self.assertFalse(evaluate.Evaluation(source, {'enabled': 0, 'style': 1}).run().draws)
+
+    def test_generated_position_uses_bind_pose_and_local_atlas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA', """
+run = CommandListBind
+vb0 = ResourceGenerated
+""") + """
+[CommandListGenerate]
+ResourceGenerated = copy ResourcePositionRW
+""")
+            texture = source.parent / 'Textures' / 'One.dds'
+            texture.rename(texture.with_name('Components-0 t=12345678.dds'))
+            with patch.object(library, 'WU', root):
+                from wuwa.scene import scenes
+                with contextlib.closing(scenes(mod, live=True)) as models:
+                    scene = next(models)
+                    self.assertEqual(scene.materials[1][0].name, 'Components-0 t=12345678.dds')
+                    self.assertEqual(scene.materials[2][0].name, 'Two.dds')
+                    self.assertEqual(scene.buffers / 'Position.buf', source.parent / 'Meshes/Position.buf')
+
     def test_scoped_calls_restore_and_unknown(self):
         main = r'''namespace = main
 [TextureOverrideComponent0]
