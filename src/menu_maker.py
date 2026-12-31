@@ -12,7 +12,11 @@ def cycles(p,preview=False,unsupported=None,comments=None,source=None):
   documents=[(f,read(f)) for f in inis(p)]
  for f,s in documents:
   if f.parent.name=='LethargiaPanel':continue
-  sections=ini.own(s)
+  try:
+   sections=ini.own(s)
+  except ValueError:
+   if unsupported is not None:unsupported.append(True)
+   continue
   ns=next((section.authored_scope or section.scope for section in sections if section.scope),'')
   if not ns and preview:ns=str(f.relative_to(p))
   elif not ns:ns='Mods\\'+str(p.parent.relative_to(WU)/clean(p)/f.relative_to(p))

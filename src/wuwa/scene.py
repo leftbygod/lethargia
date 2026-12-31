@@ -355,9 +355,18 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                 context = rules.context(secondary, rules.local_values(secondary, selected))
                 result.refs.update(evaluate.Evaluation(secondary, context).run().refs)
             original = tuple(result.draws)
+            # With every part switched off, keep a checked geometry catalog
+            # for the camera and controls, but leave the active set empty.
+            hidden = not original and live and bool(controls)
+            if hidden:
+                catalog = evaluate.Evaluation(source, rules.context(source, selected),
+                                              all_ranges=True, locked=flags).run()
+                result.draws = [draw for draw in catalog.draws if draw.component is not None]
+                if not result.draws:
+                    continue
             try:
                 mesh, result.draws, remapped = resources.geometry(
-                    path, mesh, original, Path(stack.enter_context(tempfile.TemporaryDirectory())))
+                    path, mesh, result.draws, Path(stack.enter_context(tempfile.TemporaryDirectory())))
             except (OSError, ValueError, OverflowError):
                 continue
             body = evaluate.project(result, slots, opacity=opacity)
@@ -373,7 +382,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             count_forms = len(alternatives or profiles) or 1
             if form >= count_forms:
                 continue
-            active = set(slots)
+            active = set() if hidden else set(slots)
             linked = list(linked_parts(path, options, mesh, source, selected))
             plan = None
             if live and (controls or linked or count_forms > 1):
@@ -392,8 +401,12 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                             opacity[command] = fades[command]
                 body = '\n'.join(slots)
                 plan = manifest(source, selected, controls, slots, opacity, active)
+                if hidden and plan is None:
+                    continue
                 if plan is not None:
-                    if remapped:
+                    if remapped or hidden:
+                        # Rebuild on a state change so conditional buffer and
+                        # texture assignments are evaluated in the real state.
                         plan['remapped'] = True
                     elif original:
                         plan['buffers'].update({key: list(map(list, original[0].buffers))

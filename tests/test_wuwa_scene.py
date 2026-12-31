@@ -16,6 +16,61 @@ from wuwa import ini, evaluate
 
 
 class SceneTests(unittest.TestCase):
+    def test_initially_hidden_mesh_keeps_controls_and_checked_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('drawindexed = 6, 0, 0',
+                'if $show\ndrawindexed = 6, 0, 0\nendif').replace('drawindexed = 6, 6, 0',
+                'if $show\ndrawindexed = 6, 6, 0\nendif') + '''
+[Constants]
+global $show = 0
+[KeyShow]
+key = A
+type = cycle
+$show = 0,1
+''')
+            with patch.object(library, 'WU', root):
+                def header(state):
+                    payload = viewer_model.prepare(mod, quality=1024, live=True, state=state)
+                    return json.loads(payload[4:4+struct.unpack_from('<I', payload)[0]])
+                initial = header({})
+                self.assertEqual(initial['controls'][0]['key'], 'show')
+                self.assertEqual(initial['indices'], 12)
+                self.assertFalse(any(p['visible'] for p in initial['parts']))
+                self.assertFalse(initial['textures'])
+                self.assertIsNone(viewer_model.resident_selection(initial, {'show': 1}))
+                shown = header({'show': 1})
+                self.assertTrue(all(p['visible'] for p in shown['parts']))
+                self.assertEqual(len(shown['textures']), 2)
+                self.assertEqual(viewer_model.resident_selection(shown, {'show': 0}), [])
+                with self.assertRaises(ValueError):
+                    viewer_model.prepare(mod, quality=1024)
+                source.write_text(source.read_text().replace('6, 6, 0', '6, 12, 0'))
+                with self.assertRaises(ValueError):
+                    header({})
+
+    def test_oversized_ini_does_not_hide_other_keys(self):
+        from menu_maker import cycles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bad = 'value=' + 'x' * 16385
+            (root / 'bad.ini').write_text(bad)
+            (root / 'good.ini').write_text('''[Constants]
+global $show = 0
+[KeyShow]
+key = A
+type = cycle
+$show = 0,1
+''')
+            with self.assertRaisesRegex(ValueError, 'INI limit'):
+                ini.parse(bad)
+            self.assertEqual([row[2] for row in cycles(root, preview=True)], [('$show',)])
+
     def test_scoped_filter_and_sheet_materials(self):
         from wuwa.scene import scenes
         with tempfile.TemporaryDirectory() as tmp:
