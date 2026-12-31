@@ -164,18 +164,76 @@ def mesh_options(root, docs, files):
         yield (mesh / 'Position.buf').stat().st_size, mesh, source
 
 
-def selected_mesh(root, mesh, draws):
-    """Use the active pass's buffer bindings, including aliases and form switches."""
-    bindings = [dict(draw.buffers) for draw in draws if draw.buffers]
-    if not bindings:
-        return mesh
-    first = bindings[0]
-    if any(item != first for item in bindings):
-        raise ValueError('Different draw buffer sets')
-    selected = make_mesh(root, mesh.catalog, mesh.defaults | first)
-    if selected is None:
-        raise ValueError('Missing draw buffer')
-    if selected.buffers == mesh.buffers:
-        return mesh
-    selected.refs.update(mesh.refs)
-    return selected
+def draw_mesh(root, mesh, draw, cache):
+    """Resolve each draw against the defaults of its own document."""
+    bindings = mesh.defaults | dict(draw.buffers)
+    key = tuple(bindings.get(slot) for slot in ('vb0', 'ib', 'vb2'))
+    if key not in cache:
+        selected = make_mesh(root, mesh.catalog, bindings)
+        if selected is None:
+            raise ValueError('Missing draw buffer')
+        selected.refs.update(mesh.refs)
+        cache[key] = selected
+    return cache[key]
+
+
+def geometry(root, mesh, draws, folder):
+    """Normalize signed base vertices and overlapping index ranges for both engines."""
+    import array
+    from dataclasses import replace
+
+    cache = {}
+    sources = [draw_mesh(root, mesh, draw, cache) for draw in draws]
+    if not sources:
+        return mesh, draws, False
+    if len(cache) == 1 and all(not d.base and d.first % 3 == 0 for d in draws):
+        selected = sources[0]
+        if selected.short:
+            selected.expand_indices(folder)
+        return selected, draws, False
+
+    position = folder / 'Position.buf'
+    uv = folder / 'TexCoord.buf'
+    index = folder / 'Index.buf'
+    offsets = {}
+    remapped = []
+    vertex_count = index_count = 0
+    has_uv = any(item / 'TexCoord.buf' for item in sources)
+    with position.open('wb') as positions, uv.open('wb') as coords, index.open('wb') as indices:
+        for draw, item in zip(draws, sources):
+            pos = item / 'Position.buf'
+            tex = item / 'TexCoord.buf'
+            key = pos, tex
+            vertices = pos.stat().st_size // 12
+            if key not in offsets:
+                if vertex_count + vertices > 2000000:
+                    raise ValueError('Vertex limit')
+                offsets[key] = vertex_count
+                vertex_count += vertices
+                with pos.open('rb') as stream:
+                    shutil.copyfileobj(stream, positions)
+                if tex:
+                    with tex.open('rb') as stream:
+                        shutil.copyfileobj(stream, coords)
+                elif has_uv:
+                    coords.write(bytes(16 * vertices))
+            width = 2 if item.short else 4
+            if draw.count % 3 or index_count + draw.count > 12000000:
+                raise ValueError('Draw range')
+            with (item / 'Index.buf').open('rb') as stream:
+                stream.seek(draw.first * width)
+                data = stream.read(draw.count * width)
+            if len(data) != draw.count * width:
+                raise ValueError('Index range')
+            raw = array.array('H' if item.short else 'I', data)
+            if min(raw) + draw.base < 0 or max(raw) + draw.base >= vertices:
+                raise ValueError('Vertex range')
+            shift = offsets[key] + draw.base
+            array.array('I', (i + shift for i in raw)).tofile(indices)
+            remapped.append(replace(draw, first=index_count, base=0,
+                                    bindings=draw.bindings if tex else ()))
+            index_count += draw.count
+    combined = MeshFiles(position, index, uv if has_uv else None, mesh.images, mesh.refs)
+    combined.parent = mesh.parent
+    combined.catalog = mesh.catalog
+    return combined, remapped, True

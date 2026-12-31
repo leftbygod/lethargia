@@ -133,3 +133,54 @@ filename = Textures/Two.dds
             result = evaluate.Evaluation(linked, {}).run()
             self.assertEqual(len(result.draws), 2)
             self.assertEqual(mesh.refs[dict(result.draws[0].bindings)['diffuse']].name, 'Two.dds')
+
+    def test_multiple_buffer_sets_and_signed_base_vertex(self):
+        from wuwa.scene import scenes
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            folder = source.parent / 'Meshes'
+            (folder / 'pos.bin').write_bytes(struct.pack('<fff', 1, 0, 10) * 4)
+            (folder / 'tex.bin').write_bytes(struct.pack('<ee12x', .25, .75) * 4)
+            (folder / 'idx.bin').write_bytes(struct.pack('<3H', 1, 2, 3))
+            source.write_text(source.read_text().replace(
+                'drawindexed = 6, 0, 0', 'drawindexed = 3, 0, 4\nrun = CommandListOther'
+            ).replace('drawindexed = 6, 6, 0', 'drawindexed = 3, 6, 0') + '''
+[CommandListOther]
+run = CommandListSwitch
+ps-t3 = ref ResourceB
+drawindexed = 3, 0, -1
+[CommandListSwitch]
+vb0 = ResourceAlt
+vb2 = ResourceAltUV
+ib = ResourceAltIB
+[ResourceAlt]
+filename = Meshes/pos.bin
+[ResourceAltUV]
+filename = Meshes/tex.bin
+[ResourceAltIB]
+format = R16_UINT
+filename = Meshes/idx.bin
+''')
+            with patch.object(library, 'WU', root):
+                for kwargs in ({'inputs': modelcover.wuwa_inputs(mod)}, {'live': True}):
+                    with closing(scenes(mod, **kwargs)) as candidates:
+                        scene = next(candidates)
+                        self.assertEqual(struct.unpack('<9I', (scene.buffers / 'Index.buf').read_bytes()),
+                                         (4, 5, 6, 8, 9, 10, 4, 5, 6))
+                        self.assertEqual(struct.unpack_from('<ee', (scene.buffers / 'TexCoord.buf').read_bytes(), 128),
+                                         (.25, .75))
+                        self.assertEqual([scene.materials[int(row.split()[2])][0].name
+                                          for row in scene.commands.splitlines()],
+                                         ['One.dds', 'Two.dds', 'Two.dds'])
+                _, data = viewer_model.load(mod, quality=1024, live=True)
+                header = json.loads(data[4:4+struct.unpack_from('<I', data)[0]])
+                self.assertEqual([d['start'] for d in header['parts']], [0, 3, 6])
+                (folder / 'idx.bin').write_bytes(struct.pack('<3H', 0, 2, 3))
+                with self.assertRaises(ValueError):
+                    viewer_model.load(mod, quality=1024)

@@ -131,7 +131,7 @@ def diffuse(mesh, root, slots, points, decoded):
     return choices[0] if len(choices) == 1 else None
 
 
-def resolve(root, mesh, source, values, profile, slots, options=()):
+def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None):
     """Replace only proven bindings; retain the shared draw and UV reader."""
     if len(source) > 700_000:
         return set()
@@ -167,7 +167,8 @@ def resolve(root, mesh, source, values, profile, slots, options=()):
         affected = False
         result = evaluate.Evaluation(source, context, formats=layout, locked=profile.flags).run()
         for draw in result.draws:
-            command, bound = draw.key, dict(draw.bindings)
+            command = ranges.get(draw.origin) if ranges is not None else draw.key
+            bound = dict(draw.bindings)
             if command not in slots or slots[command][0] != comp:
                 continue
             if multi_pass:

@@ -25,7 +25,7 @@ def binding_id(slots, command, alpha):
 
 
 def buffer_signature(result):
-    return [list(map(list, item)) for item in sorted({draw.buffers for draw in result.draws if draw.buffers})]
+    return {d.key: list(map(list, d.buffers)) for d in result.draws}
 
 
 def manifest(source, values, controls, slots, opacity, active):
@@ -50,6 +50,11 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
         if key in state:
             names = control.get('local', key).split(',')
             values.update(zip(names, map(float, control['states'][state[key]])))
+    if plan.get('remapped'):
+        # Packed offsets belong to this particular set of active draws.
+        if any(values.get(k) != v for k, v in plan['values'].items()):
+            return
+        return [int(key.split()[0]) + offset for key in plan['active']]
     source = ini.decode(plan['program'])
     if any(values.get(k) != value for k, value in plan.get('material_inputs', {}).items()):
         return
@@ -59,7 +64,10 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
     refs = set()
     result = evaluate.Evaluation(source, rules.context(source, values), locked=flags).run()
     evaluate.project(result, slots, refs, opacity)
-    if sorted(refs) != plan['refs'] or buffer_signature(result) != plan['buffers']:
+    if sorted(refs) != plan['refs']:
+        return
+    if any(d.base or (d.key in plan['buffers'] and plan['buffers'][d.key] != list(map(list, d.buffers)))
+           for d in result.draws):
         return
     active = []
     for command in slots:
@@ -152,7 +160,7 @@ def linked_parts(path, options, primary, source, values):
     declarations = set(re.findall(r'(?m)^[ \t]*\[commandlist(\w+)\]', source))
     size = (primary / 'Position.buf').stat().st_size
     for length, mesh, text in options:
-        if mesh is primary or length > size * .25 or not (mesh / 'TexCoord.buf'):
+        if mesh is primary or text is source or length > size * .25 or not (mesh / 'TexCoord.buf'):
             continue
         if not cover.component_id(text) or cover.component_id(text) == cover.component_id(source):
             continue
@@ -189,10 +197,15 @@ def attach_linked(path, linked, state, paired, folder, commands,
         child_controls, _ = switches(path, text, local, changes, origin=child.parent)
         local = rules.variables(text, local, rules.dependencies(text)[1])
         slots, fades = {}, {}
-        cover.draw_batches(text, local, slots, fades)
+        result = evaluate.Evaluation(text, rules.context(text, local)).run()
+        workspace = folder / ('child-' + str(len(plan.get('children', ()))))
+        workspace.mkdir(exist_ok=True)
+        child, result.draws, remapped = resources.geometry(path, child, result.draws, workspace)
+        evaluate.project(result, slots, opacity=fades)
         active = set(slots)
         catalog, catalog_fades = {}, {}
-        cover.batches(text, local, catalog, opacity=catalog_fades, all_ranges=True)
+        if not remapped:
+            cover.batches(text, local, catalog, opacity=catalog_fades, all_ranges=True)
         for command, item in catalog.items():
             if item[0] is not None and command not in slots:
                 slots[command] = item
@@ -208,6 +221,8 @@ def attach_linked(path, linked, state, paired, folder, commands,
         child_plan = manifest(text, local, child_controls, slots, fades, active)
         if not child_plan:
             continue
+        if remapped:
+            child_plan['remapped'] = True
         base = (paired / 'Index.buf').stat().st_size // 4
         vertices = (paired / 'Position.buf').stat().st_size // 12
         indices = array.array('I', (child / 'Index.buf').read_bytes())
@@ -286,9 +301,6 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
         source, mesh, candidates.get(cover.component_id(source), ()))
         for _, mesh, source in options}
     with contextlib.ExitStack() as stack:
-        for _, mesh, _ in options:
-            if mesh.short:
-                mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
         for _, mesh, source in ordered:
             slots = {}
             selected = rules.local_values(source, values)
@@ -311,18 +323,13 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             opacity = {}
             result = evaluate.Evaluation(source, rules.context(source, selected),
                                          locked=flags).run()
+            original = tuple(result.draws)
+            try:
+                mesh, result.draws, remapped = resources.geometry(
+                    path, mesh, original, Path(stack.enter_context(tempfile.TemporaryDirectory())))
+            except (OSError, ValueError, OverflowError):
+                continue
             body = evaluate.project(result, slots, opacity=opacity)
-            if any(draw.buffers for draw in result.draws):
-                try:
-                    selected_mesh = resources.selected_mesh(path, mesh, result.draws)
-                except ValueError:
-                    continue
-                if selected_mesh.short:
-                    selected_mesh.expand_indices(Path(stack.enter_context(tempfile.TemporaryDirectory())))
-                if selected_mesh is not mesh:
-                    options = [(length, selected_mesh if item is mesh else item, text)
-                               for length, item, text in options]
-                    mesh = selected_mesh
             if not body and not (live and controls):
                 continue
             if not alternatives and not profiles:
@@ -337,7 +344,13 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             plan = None
             if live and (controls or linked or count_forms > 1):
                 catalog, fades = {}, {}
-                cover.batches(source, selected, catalog, opacity=fades, all_ranges=True)
+                if not remapped and original:
+                    all_draws = evaluate.Evaluation(source, rules.context(source, selected),
+                                                    all_ranges=True, locked=flags).run()
+                    evaluate.project(all_draws, catalog, opacity=fades)
+                    for draw in all_draws.draws:
+                        if draw.base or draw.buffers != original[0].buffers:
+                            catalog.pop(draw.key, None)
                 for command, item in catalog.items():
                     if item[0] is not None and command not in slots:
                         slots[command] = item
@@ -346,11 +359,17 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                 body = '\n'.join(slots)
                 plan = manifest(source, selected, controls, slots, opacity, active)
                 if plan is not None:
+                    if remapped:
+                        plan['remapped'] = True
+                    elif original:
+                        plan['buffers'].update({key: list(map(list, original[0].buffers))
+                                                for key in catalog if key not in active})
                     if count_forms > 1:
                         plan.update(aliases=current.aliases, flags=current.flags)
                     files = [f for f in library.inis(path)]
                     files.extend(mesh.images)
                     files.extend(mesh.buffers.values())
+                    files.extend(path for path, _ in mesh.catalog.values())
                     labels = viewer_options.metadata_file(path)
                     if labels:
                         files.append(labels)
@@ -360,7 +379,8 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                 colored = color and bool(mesh / 'TexCoord.buf')
                 materials = {}
                 if colored:
-                    dependencies = bindings.resolve(path, mesh, source, selected, current, slots, options)
+                    dependencies = bindings.resolve(path, mesh, source, selected, current, slots, options,
+                                                    {draw.origin: draw.key for draw in result.draws})
                     ident = cover.component_id(source)
                     if current.materials:
                         for component, bound in slots.values():
@@ -382,7 +402,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                          for key, (component, _) in slots.items()}
                 buffers = mesh
                 try:
-                    if colored and buffers is mesh and linked:
+                    if colored and linked:
                         if plan is None:
                             plan = manifest(source, selected, controls, slots, opacity, active)
                             if plan is None:
@@ -410,7 +430,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                                 break
                     yield Scene(buffers, commands, parts, materials, colored,
                                 opacity, masks, controls, skipped, plan, mesh.parent,
-                                count_forms, current.partial, tuple(result.draws),
+                                count_forms, current.partial, original,
                                 frozenset(result.diagnostics))
                 except (ValueError, struct.error):
                     continue

@@ -1,13 +1,11 @@
 """Select proven diffuse bindings and preserve untextured ranges."""
 import modelcover as cover
-from library import safe
 from .resources import MeshFiles
 
 
 def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=()):
     tex=d/'TexCoord.buf'
     if not tex:return
-    safe(tex,p)
     if tex.stat().st_size*3!=(d/'Position.buf').stat().st_size*4:return
     if len(slots)>4096:return
     ranges={} if isinstance(d,MeshFiles) and cover.override_candidates(s) else None

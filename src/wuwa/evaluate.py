@@ -107,6 +107,10 @@ class Draw:
     def key(self):
         return f'{self.first} {self.count}'
 
+    @property
+    def geometry(self):
+        return self.buffers, self.first, self.count, self.base
+
 
 def filters(source):
     return {s.name for s in ini.own(source) if s.name.startswith('filter')
@@ -300,9 +304,6 @@ def project(result, slots=None, active_refs=None, opacity=None):
         active_refs.update(result.refs)
     chosen = {}
     for draw in result.draws:
-        if draw.base:
-            result.diagnostics.add('base vertex')
-            continue
         old = chosen.get(draw.key)
         if old is None or (draw.component is not None and old.component is None):
             chosen[draw.key] = draw
