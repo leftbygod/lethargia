@@ -235,3 +235,29 @@ $cape = 0,1 ; Hidden, Shown
             self.assertEqual(controls[0]['name'], 'Cape visibility')
             self.assertEqual(controls[0]['options'], ['Hidden', 'Shown'])
             self.assertEqual(values['cape'], 0)
+
+    def test_shared_object_with_qualified_selector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            mod = root / 'mod'
+            for index in (1, 2):
+                directory = mod / str(index)
+                with zipfile.ZipFile(root / 'mod.zip') as archive:
+                    archive.extractall(directory)
+                source = next(directory.rglob('starter.ini'))
+                text = source.read_text().replace('[TextureOverrideComponent0]',
+                                                  '[TextureOverrideComponent0]\nhash = abcdef12')
+                text = text.replace('drawindexed =', f'if $\\shared\\mode == {index}\ndrawindexed =')
+                text = text.replace('6, 0, 0', '6, 0, 0\nendif').replace('6, 6, 0', '6, 6, 0\nendif')
+                source.write_text(text)
+            (mod / 'master.ini').write_text('namespace = shared\n[Constants]\nglobal persist $mode = 1')
+            with patch.object(library, 'WU', root):
+                self.assertEqual(modelcover.wuwa_inputs(mod)[1][r'\shared\mode'], 1)
+                def header(form):
+                    _, payload = viewer_model.load(mod, quality=1024, live=True, form=form)
+                    return json.loads(payload[4:4+struct.unpack_from('<I', payload)[0]])
+                first, second = header(0), header(1)
+                self.assertEqual(first['forms'], 2)
+                self.assertNotEqual(first['geometry'], second['geometry'])
+                self.assertEqual(header(0)['geometry'], first['geometry'])

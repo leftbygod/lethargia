@@ -312,7 +312,10 @@ def wuwa_inputs(p):
  from viewer_rules import local_values
  documents=ini.link(docs)
  for _,source in documents:
-  for k,v in local_values(source,{}).items():vals.setdefault(k,v)
+  scope=next((section.scope for section in ini.own(source) if section.scope),'')
+  for k,v in local_values(source,{}).items():
+   vals.setdefault(k,v)
+   if scope:vals.setdefault('\\'+scope+'\\'+k,v)
  options=list(mesh_options(p,documents,asset_catalog(p)))
  return options,vals,stamp
 

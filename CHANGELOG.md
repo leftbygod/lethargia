@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6.19 Alpha
+
+- WuWa previews and the 3D Viewer share an ordered INI interpreter and scene model.
+- Resolve nested commands, scoped resources, form selectors, independent switches and per-draw buffer bindings. Keep untextured surfaces gray.
+- Include vertex positions in geometry reuse checks, retain shared textures across material changes and clean up temporary buffers when a worker is cancelled.
+
 ## 0.1.6.17 Alpha
 
 - The downloads window now uses Lethargia's title bar, cards and progress indicators. It shows how to reopen downloads after closing the window.

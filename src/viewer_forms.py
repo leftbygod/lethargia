@@ -154,7 +154,15 @@ def alternatives(options):
         if not any(item[0] is options[0][1] for item in group.values()):
             continue
         if len({item[1] for item in group.values()}) != len(group):
-            continue
+            # Two bodies can replace the same object under a shared external selector.
+            selector = next(iter(group.values()))[2]
+            if not selector.startswith('\\') or len({item[0] / 'Position.buf' for item in group.values()}) != len(group):
+                continue
+            if not any(section.scope == selector.rpartition('\\')[0].strip('\\')
+                       and any(c.op.endswith('$' + selector.rpartition('\\')[2]) and c.op.startswith('global')
+                               for c in section.commands)
+                       for section in ini.program(options[0][2])):
+                continue
         # A weapon or a head attachment can have its own object hash and
         # conditional draws. Require the extent of a complete body as well.
         for mesh, _, _ in group.values():
