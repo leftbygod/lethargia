@@ -11,7 +11,7 @@ import struct
 
 ROOT = Path(__file__).resolve().parent
 CSC = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-VERSION = "0.1.6.16"
+VERSION = "0.2.0"
 CHANNEL = "Stable"
 
 
@@ -43,6 +43,7 @@ def notices(app):
         dest.write_text(package.read_text("METADATA"), encoding="utf-8")
     shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
     credits = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf8")
+    credits = credits.replace("](viewer/", "](../flat/viewer/")
     credits = credits.replace("](flat/", "](../flat/").replace("](licenses/README.md)", "](README.md)")
     (folder / "THIRD_PARTY_NOTICES.md").write_text(credits, encoding="utf8")
 
@@ -59,6 +60,7 @@ def build(output):
                     "--distpath", output, "src/hub.py"], cwd=ROOT, check=True)
     compile_cs(ROOT / "src/ModelCover.cs", app / "Engines/ModelCover.exe", ["System.Drawing"])
     shutil.copytree(ROOT / "flat", app / "flat")
+    shutil.copytree(ROOT / "viewer", app / "flat/viewer")
     shutil.copyfile(ROOT / "rounded.ico", app / "rounded.ico")
     (app / "version.txt").write_text(VERSION, encoding="ascii")
     (app / "_internal/channel.txt").write_text(CHANNEL, encoding="ascii")

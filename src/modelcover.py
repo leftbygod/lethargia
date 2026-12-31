@@ -6,230 +6,30 @@ RENDERER=BASE/'Engines/ModelCover.exe'
 VERSION='model-HD4'
 COLOR_VERSION='color13'
 
+from wuwa import ini, evaluate
+
 def enabled(cond,values):
- cond=cond.strip()
- if '(' in cond and ')' in cond and len(cond)<2048:
-  # Resolve nested groups before splitting by OR. No evaluation of INI code.
-  for _ in range(16):
-   replaced=re.sub(r'\(([^()]*)\)',lambda m:'1' if enabled(m[1],values) else '0',cond)
-   if replaced==cond:break
-   cond=replaced
- if cond in ('0','1'):return cond=='1'
- if '||' in cond:return any(enabled(s,values) for s in cond.split('||'))
- if '&&' in cond:return all(enabled(s,values) for s in cond.split('&&'))
- m=re.fullmatch(r'(!?)\s*\$([\w\\]+)\s*(?:(==|!=|>=|<=|>|<)\s*(-?\d+(?:\.\d+)?))?',cond.strip('() '))
- if not m:return True
- key=m[2].split('\\')[-1]
- if key not in values or key.startswith(('mod_','managed','merge','state','object_')) or '_val_' in key:return True
- a=values[key];b=float(m[4] or 0)
- v={'==':a==b,'!=':a!=b,'>':a>b,'<':a<b,'>=':a>=b,'<=':a<=b,None:bool(a)}[m[3]]
- return not v if m[1] else v
+ return bool(evaluate.expression(cond,values))
 
 def derived_values(s,vals):
- # WWMI exporters may default every mesh to enabled, then calculate
- # visibility from a preset in a command list. Only parse declarative tests.
  out=vals.copy()
- # Static presets may copy per-form defaults into the working switches.
  if vals.get('form') in (1,2):
   suffix='_f'+str(int(vals['form']))
-  for k in re.findall(r'(?m)^\s*\$(\w+)\s*=\s*\$\1'+suffix+r'\s*(?:;|$)',s):
-   if k+suffix in vals:out[k]=vals[k+suffix]
- for m in re.finditer(r'(?m)^\s*\$(draw_\w+)\s*=\s*([^;\r\n]+)',s):
-  expr=m[2].strip()
-  if not re.fullmatch(r'\(?\s*\$\w+\s*(?:==|!=|>=|<=|>|<)\s*-?\d+(?:\.\d+)?\s*\)?(?:\s*(?:\|\||&&)\s*\(?\s*\$\w+\s*(?:==|!=|>=|<=|>|<)\s*-?\d+(?:\.\d+)?\s*\)?)*',expr):continue
-  if all(k in out for k in re.findall(r'\$(\w+)',expr)):out[m[1]]=int(enabled(expr,out))
+  for section in ini.own(s):
+   for command in section.commands:
+    key=command.op.removeprefix('$')
+    if command.arg=='$'+key+suffix and key+suffix in vals:
+     out[key]=vals[key+suffix]
  return out
 
-FILTER_ROLE=re.compile(r'filter(?:_c\d+)?_([dlmn])(?:_|$)')
+srgb_filters=evaluate.filters
 
-def srgb_filters(s):
- # The fixer names diffuse bindings explicitly or identifies the original
- # texture by its sRGB format. The replacement DDS may itself be linear.
- filters=set()
- for section in re.finditer(r'(?m)^[ \t]*\[(filter[^\]\s;]*)\][^\n]*\n([\s\S]*?)(?=^[ \t]*\[|\Z)',s):
-  name,body=section.groups()
-  if not FILTER_ROLE.match(name) and re.search(r'(?m)^[ \t]*match_format\s*=\s*\w+_srgb\b',body):
-   filters.add(name)
- return filters
+def batches(s,vals,slots=None,active_refs=None,opacity=None,all_ranges=False):
+ from viewer_rules import context
+ result=evaluate.Evaluation(s,context(s,derived_values(s,vals)),all_ranges=all_ranges).run()
+ return evaluate.project(result,slots,active_refs,opacity)
 
-def bind_texture(bindings,slot,resource):
- # Reassigning an existing slot must move it to the end of the draw state.
- bindings.pop(slot,None)
- if resource!='null':bindings[slot]=resource
-
-def batches(s,vals,slots=None,active_refs=None):
- # A shader-specific pass can use its own index buffer. Prefer the
- # explicit base-buffer fallback, without running any mod commands.
- s=re.sub(r'(?im)^[ \t]*if [^\n;]*->format[^\n]*\s+run\s*=\s*commandlist[\w\\]+\s+else\s+(?=drawindexed\s*=)', 'if $hub_skip_shader_pass\nelse\n',s)
- vals=derived_values(s,dict(vals,hub_skip_shader_pass=0))
- filters=srgb_filters(s) if slots is not None and 'ps-t[' in s else set()
- stack=[];out=[];comp=None;bindings={}
- for raw in s.splitlines():
-  line=raw.partition(';')[0].strip()
-  if not line:continue
-  if line.startswith('elif '):line='else if '+line[5:]
-  if line.startswith('['):
-   stack=[];bindings={}
-   match=re.match(r'\[textureoverridecomponent(\d+)',line)
-   comp=match[1] if match else None
-  elif line.startswith('if '):stack.append([enabled(line[3:],vals),False])
-  elif line.startswith('else') and stack:
-   now,prev=stack.pop();stack.append([not(now or prev) and (line=='else' or enabled(line[8:],vals)),now or prev])
-  elif line=='endif' and stack:stack.pop()
-  elif active_refs is not None and line.startswith('this') and all(x[0] for x in stack):
-   ref=re.fullmatch(r'this\s*=\s*(?:ref\s+)?(resource[^\s;]+)',line)
-   if ref:active_refs.add(ref[1])
-  elif slots is not None and line.startswith('resource\\rabbitfx\\diffuse') and all(x[0] for x in stack):
-   bind=re.match(r'resource\\rabbitfx\\diffuse\s*=\s*(?:ref\s+)?(\S+)',line)
-   if bind:bind_texture(bindings,'diffuse',bind[1])
-  elif slots is not None and line.startswith('ps-t') and all(x[0] for x in stack):
-   filtered=re.match(r'ps-t\[\s*(filter[^\]\s;]*)\s*\]\s*=\s*(?:ref\s+)?(\S+)',line)
-   if filtered:
-    name,resource=filtered.groups()
-    role=FILTER_ROLE.match(name)
-    if role and role[1]=='d':
-     bind_texture(bindings,'diffuse',resource)
-    elif name in filters:
-     bind_texture(bindings,name,resource)
-    continue
-   bind=re.match(r'ps-t([0-39])\s*=\s*(?:ref\s+)?(\S+)',line)
-   if bind:
-    bind_texture(bindings,bind[1],bind[2])
-    # Alternate forward passes bind the base colour to t0, leaving the
-    # previous accessory's t3 in the simulated state.
-    if bind[1]=='0' and re.search(r'_d\d*$',bind[2]):bind_texture(bindings,'3',bind[2])
-  elif line.startswith('drawindexed') and all(x[0] for x in stack):
-   m=re.fullmatch(r'drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0',line)
-   if m and int(m[1]):
-    out.append(m[2]+' '+m[1])
-    if slots is not None and (comp is not None or out[-1] not in slots):slots[out[-1]]=(comp,bindings.copy())
- return '\n'.join(out)
-
-ASSET_EXTENSIONS=('.dds','.buf','.ib','.vb','.bin','.buffer','.dat','.raw')
-
-def asset_catalog(p):
- # Index real files only. INI values are lookup keys, never paths to open.
- files={}
- for folder,subs,names in os.walk(p):
-  base=P(folder)
-  subs[:]=[n for n in subs if not n.upper().startswith('DISABLED') and not (base/n).lstat().st_file_attributes&1024]
-  for name in names:
-   if not name.lower().endswith(ASSET_EXTENSIONS):continue
-   f=base/name
-   if f.lstat().st_file_attributes&1024:continue
-   files[f.relative_to(p)]=f
- return files
-
-def asset_lookup(files,relative,value):
- value=value.strip().strip('"').strip()
- if not value or ':' in value or '\x00' in value or value.startswith(('/','\\')):return
- parts=list(relative.parts)
- for part in P(value).parts:
-  if part=='..':
-   if not parts:return
-   parts.pop()
-  else:parts.append(part)
- return files.get(P(*parts))
-
-def resources(s,files,relative):
- entries={}
- for m in re.finditer(r'(?m)^[ \t]*\[(resource[^\]\r\n]*)\][^\n]*\n([\s\S]*?)(?=^[ \t]*\[|\Z)',s):
-  name=m[1].strip()
-  fn=re.search(r'(?m)^[ \t]*filename[ \t]*=[ \t]*([^;\r\n]+)',m[2])
-  if fn:
-   f=asset_lookup(files,relative,fn[1])
-   if f:entries[name]=(f,m[2])
- return entries
-
-class MeshFiles:
- # A logical WWMI mesh. Buffers need not share a directory or extension.
- def __init__(self,pos,idx,tex,images,refs,short=False):
-  self.parent=pos.parent.parent
-  self.buffers={'Position.buf':pos,'Index.buf':idx,'TexCoord.buf':tex}
-  self.refs=refs
-  self.images=images
-  self.short=short
- def __truediv__(self,key):
-  return self.buffers[key]
- def relative_to(self,p):
-  return self.buffers['Position.buf'].relative_to(p).parent
- def expand_indices(self,folder):
-  import array
-  src=self.buffers['Index.buf']
-  expanded=folder/'indices.bin'
-  with src.open('rb') as f,expanded.open('wb') as dest:
-   while data:=f.read(262144):
-    dest.write(array.array('I',array.array('H',data)).tobytes())
-  self.buffers['Index.buf']=expanded
- def stage(self,folder,color):
-  # Only the small binary renderer needs canonical filenames.
-  position=self.buffers['Position.buf'].parent
-  names=['Position.buf','Index.buf']+(['TexCoord.buf'] if color else [])
-  if all(self.buffers[k]==position/k for k in names):return position
-  for k in names:shutil.copyfile(self.buffers[k],folder/k)
-  return folder
-
-def mesh_options(p,docs,files):
- table=[];shared={};ambiguous=set();mesh_folders={}
- for ini,s in docs:
-  rel=ini.parent.relative_to(p)
-  entries=resources(s,files,rel)
-  namespace=re.search(r'(?m)^[ \t]*namespace\s*=\s*([^\s;]+)',s)
-  for k,v in entries.items():
-   keys=[k]
-   if namespace and '\\' not in k:
-    keys.append('resource\\'+namespace[1].strip('\\')+'\\'+k[len('resource'):])
-    if 'drawindexed' in s:mesh_folders[keys[-1]]=rel
-   for key in keys:
-    if key in shared and shared[key][0]!=v[0]:ambiguous.add(key)
-    shared[key]=v
-  table.append((rel,s,entries))
- for k in ambiguous:shared.pop(k)
- loose={f for rel,s,defs in table if 'drawindexed' not in s for f,_ in defs.values()
-        if f.suffix.lower()=='.dds' and f.stem.lower() in ('diffuse','diffusemap','body_diffuse','basecolor','albedo','face','iris','eyes')}
- for rel,s,entries in table:
-  if 'drawindexed' not in s:continue
-  bound={}
-  for slot,key in re.findall(r'(?m)^[ \t]*(ib|vb0|vb2)[ \t]*=[ \t]*(?:ref[ \t]+)?(resource[^\s;]+)',s):
-   item=entries.get(key,shared.get(key))
-   if item and item[0].suffix.lower()!='.dds':bound.setdefault(slot,item)
-  # If resource declarations and draw commands are in separate includes,
-  # accept only unambiguous declarations inside the current mod.
-  for key in re.findall(r'(?m)^[ \t]*(?:ps-t(?:\d+|\[\s*filter[^\]\s;]*\s*\])|this|resource\\rabbitfx\\diffuse)[ \t]*=[ \t]*(?:ref[ \t]+)?(resource[^\s;]+)',s):
-   # A shared shader pass may also bind textures for another mesh.
-   if key in shared and mesh_folders.get(key,rel)==rel:entries.setdefault(key,shared[key])
-  refs={k:v[0] for k,v in entries.items() if v[0].suffix.lower()=='.dds'}
-  candidates=[]
-  def role(slot,default):
-   return bound.get(slot) or entries.get(default) or (shared.get(default) if bound else None)
-  pos=role('vb0','resourcepositionbuffer')
-  idx=role('ib','resourceindexbuffer')
-  tex=role('vb2','resourcetexcoordbuffer')
-  if pos and idx:
-   short=bool(re.search(r'\br16_uint\b|dxgi_format_r16_uint',idx[1]))
-   candidates.append((pos[0],idx[0],tex[0] if tex else None,short))
-  for f,_ in entries.values():
-   if f.name.lower()!='position.buf' or any(a[0]==f for a in candidates):continue
-   side=f.parent.relative_to(p)
-   candidates.append((f,files.get(side/'Index.buf'),files.get(side/'TexCoord.buf'),False))
-  for a,b,c,short in candidates:
-   if not a or not b or a==b or a.suffix.lower()=='.dds' or b.suffix.lower()=='.dds':continue
-   safe(a,p);safe(b,p)
-   size=a.stat().st_size;length=b.stat().st_size
-   if not 0<size<=24000000 or size%12 or not 0<length<=(24000000 if short else 48000000) or length%(6 if short else 12):continue
-   if c:
-    safe(c,p)
-    if c.stat().st_size*3!=size*4:c=None
-   # Retain unreferenced companion maps from the same material folders.
-   home=a.parent.parent
-   names={f.parent for f in refs.values()}
-   imgs=[f for f in files.values() if f.suffix.lower()=='.dds' and
-         (f.parent in names or (f.parent.parent==home and f.parent.name.lower().startswith('textures')) or
-          (f in loose and (f.is_relative_to(home) or len(table)==2)))]
-   source=s
-   if len(re.findall(r'(?m)^[ \t]*drawindexed\s*=',s))==1:
-    source=re.sub(r'(?m)^([ \t]*drawindexed\s*=\s*)auto\b',lambda m:m[1]+str(length//(2 if short else 4))+', 0, 0',s)
-   yield size,MeshFiles(a,b,c,imgs,refs,short),source
+from wuwa.resources import ASSET_EXTENSIONS, asset_catalog, asset_lookup, resources, MeshFiles, mesh_options
 
 def texture_files(d,p):
  if isinstance(d,MeshFiles):
@@ -254,8 +54,10 @@ def material_hint(f,aliases):
  return name
 
 def component_id(s):
- match=re.search(r'(?m)^\s*\[textureoverridecomponent0\]\s*hash\s*=\s*([0-9a-f]{8})\b',s)
- return match[1] if match else None
+ for section in ini.components(s):
+  if section.component=='0':
+   value=section.fields.get('hash','')
+   if re.fullmatch(r'[0-9a-f]{8}',value):return value
 
 def local_materials(p,options):
  # Match the character buffer, never a translated character / directory name.
@@ -271,30 +73,133 @@ def shared_materials(p,ids):
   if sibling==p:continue
   try:
    safe(sibling,WU)
-   for ini in itertools.islice(inis(sibling),16):
-    if ini.stat().st_size>1500000:continue
-    safe(ini,sibling)
-    source=read(ini).lower()
+   for document in itertools.islice(inis(sibling),16):
+    if document.stat().st_size>1500000:continue
+    safe(document,sibling)
+    info=document.stat();source=read_declarations(document,info.st_size,info.st_mtime_ns)
     key=component_id(source)
     if key not in ids:continue
-    texture_dir=ini.parent/'Textures'
+    texture_dir=document.parent/'Textures'
     maps={}
     if texture_dir.is_dir():
      safe(texture_dir,sibling)
      maps.update(dict.fromkeys(itertools.islice(texture_dir.glob('*.dds'),256)))
-    if not maps or re.search(r'(?m)^[ \t]*filename\s*=\s*(?!textures[\\/])\S[^\r\n;]*\.dds',source):
-     for f,_ in resources(source,asset_catalog(sibling),ini.parent.relative_to(sibling)).values():
+    if not maps or any(c.op=='filename' and not c.arg.strip('"').startswith(('textures/','textures\\'))
+                       and c.arg.strip('"').endswith('.dds') for section in ini.own(source) for c in section.commands):
+     for f,_ in resources(source,asset_catalog(sibling),document.parent.relative_to(sibling)).values():
       if f.suffix.lower()=='.dds':maps[f]=None
     for f in itertools.islice(maps,512):
-     if not re.fullmatch(r'components?-(?:[0125678]|0-2) t=[0-9a-f]{8}(?:\.\d+)?\.dds',f.name,re.I):continue
+     if not re.fullmatch(r'(?:components?-(?:[0125678]|0-2) t=[0-9a-f]{8}(?:\.\d+)?|c=\d+ f=bc[137]_unorm_srgb t=[0-9a-f]{8} d=[0-9a-f]{16})\.dds',f.name,re.I):continue
      safe(f,sibling)
      found.setdefault(key,[]).append(f)
   except (OSError,ValueError):continue
  return found
 
+def override_candidates(source):
+ filters=srgb_filters(source)
+ matches={}
+ result={}
+ for section in ini.own(source):
+  if section.name.startswith('textureoverridetexture'):
+   ident=section.fields.get('hash','')
+   for command in section.commands:
+    if command.op=='this':matches[command.arg.removeprefix('ref ')]=ident
+ for section in ini.own(source):
+  if not section.name.startswith('resource'):continue
+  filename=section.fields.get('filename','')
+  leaf=filename.strip().strip('"').replace('\\','/').split('/')[-1]
+  asset=re.fullmatch(r'components?-(\d+) t=([0-9a-f]{8})\.dds',leaf)
+  if asset and matches.get(section.name)==asset[2]:
+   result.setdefault(asset[1],set()).add(section.name)
+ for section in ini.components(source):
+  bound={c.op[5:-1].strip() for c,_ in ini.guarded(source,section) if c.op.startswith('ps-t[filtertexture')}
+  if len(bound & filters)<2:result.pop(section.component,None)
+ return result
+
+def surface_overrides(p,mesh,source,slots,values,samples=None):
+ """Distinguish a base atlas from auxiliary passes using the active UV range.
+ Alpha alone is not a transparency test: WWMI also stores material data there.
+ """
+ candidates=override_candidates(source)
+ if not candidates or not (mesh/'TexCoord.buf'):return {}
+ active=set()
+ batches(source,values,active_refs=active)
+ refs=mesh.refs
+ coverage={}
+ def signal(name,points):
+  path=refs.get(name)
+  if not path or not points:return None
+  if path not in coverage:
+   record=dds_record(path,p)
+   data=decode_map(path,record,64,True) if record else None
+   if data:
+    rgb=bytearray(3*(len(data)//4))
+    for channel in range(3):rgb[channel::3]=data[channel::4]
+    if classify_map(rgb)=='invalid':data=None
+   coverage[path]=data
+  image=coverage[path]
+  if image is None:return None
+  return sum(16<image[j//3*4+3]<240 for _,j in points)/len(points)
+ result={}
+ for cmd,(comp,bindings) in slots.items():
+  if comp not in candidates or len(bindings)<2 or not all(k.startswith('filtertexture') for k in bindings):continue
+  choices=[name for name in active & candidates.get(comp,set())
+           if name in refs and dds_record(refs[name],p)]
+  if len(choices)!=1:continue
+  name=choices[0]
+  if name in bindings.values():continue
+  points=samples[cmd] if samples is not None else geometry_samples(mesh,{cmd:(comp,bindings)}).get(comp,())
+  if len(points)<32:continue
+  scores=[signal(key,points) for key in bindings.values()]
+  if any(x is None or x>.05 for x in scores):continue
+  score=signal(name,points)
+  if score is not None and score>=.8:result[cmd]=name
+ return result
+
+@lru_cache(maxsize=64)
+def corrected_materials(path,stamp):
+ # Only the small set of potentially affected mods needs a UV check. Return
+ # a stable signature only when an actual draw will change in the preview.
+ options,values,_=wuwa_inputs(path)
+ result=[]
+ for _,mesh,source in ordered_meshes(options):
+  if mesh.short or not override_candidates(source):continue
+  slots={}
+  draw_batches(source,values,slots)
+  result.extend(sorted(surface_overrides(path,mesh,source,slots,values).items()))
+ return tuple(result)
+
 @lru_cache(maxsize=1024)
 def preview_component(path,size,stamp):
- return component_id(read(path).lower()) if size<=5000000 else None
+ if size>5000000:return None,False
+ source=read_declarations(path,size,stamp)
+ return component_id(source),bool(override_candidates(source))
+
+@lru_cache(maxsize=1024)
+def migration_needed(path,size,stamp):
+ if size>5000000:return False
+ source=read_declarations(path,size,stamp)
+ sections=ini.own(source)
+ calls={c.arg for section in sections for c in section.commands
+        if c.op=='run' and c.arg.startswith('commandlist')}
+ return any(s.name in calls and any(c.op.startswith(('ps-t','drawindexed','resource\\rabbitfx')) for c in s.commands)
+            for s in sections) or any(c.startswith('commandlist\\siblingdhash\\') for c in calls)
+
+@lru_cache(maxsize=1024)
+def geometry_migration_needed(path,size,stamp):
+ if size>5000000:return False
+ sections=ini.own(read_declarations(path,size,stamp))
+ buffers={}
+ for section in sections:
+  for command in section.commands:
+   if command.op=='drawindexed':
+    fields=command.arg.split(',')
+    if len(fields)==3 and fields[2].strip().lstrip('-').isdecimal() and int(fields[2]):return True
+   elif command.op in ('ib','vb0','vb2') and command.arg.startswith(('resource','ref resource')):
+    name=command.arg.removeprefix('ref ')
+    if name.startswith('resourcebypass'):continue
+    buffers.setdefault(command.op,set()).add(name)
+ return any(len(names)>1 for names in buffers.values())
 
 def preview_stamp(p, color, legacy=False):
  # Use only directory metadata in the common path. Rename on enable/
@@ -316,13 +221,12 @@ def preview_stamp(p, color, legacy=False):
      entries.append((prefix,os.path.relpath(item.path,root),info.st_size,info.st_mtime_ns))
  collect(p,'')
  if color:
-  def components(folder):
-   result=set()
-   for ini in inis(folder):
-    stat=ini.stat()
-    result.add(preview_component(ini,stat.st_size,stat.st_mtime_ns))
-   return result-{None}
-  ids=components(p) if not legacy else set()
+  ids=set();check=False
+  for ini in inis(p):
+   stat=ini.stat()
+   ident,possible=preview_component(ini,stat.st_size,stat.st_mtime_ns)
+   if ident:ids.add(ident)
+   check=check or possible
   if legacy:
    for sibling in dirs(p.parent)[:32]:
     if sibling!=p:collect(sibling,clean(sibling))
@@ -331,7 +235,11 @@ def preview_stamp(p, color, legacy=False):
     for file in files:
      stat=file.stat()
      entries.append((ident,file.name,stat.st_size,stat.st_mtime_ns))
- return hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
+ stamp=hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()
+ if color and check:
+  changes=corrected_materials(p,stamp)
+  if changes:stamp=hashlib.sha256(repr((stamp,changes)).encode()).hexdigest()
+ return stamp
 
 def build(p,color=False):
  if p.is_file() and p.is_relative_to(SP):return silver_build(p,color) if p.name.lower().endswith(('.pak','.pak.disabled')) else None
@@ -365,6 +273,11 @@ def cached_wuwa(p,color,stamp):
   if record.is_file() and record.stat().st_size<1024:
    cached=json.loads(record.read_text('utf8'))
    if cached['stamp']==stamp or ('schema' not in cached and cached['stamp']==preview_stamp(p,color,True)):
+    if cached.get('schema',0)<3:
+     for source in inis(p):
+      info=source.stat()
+      args=source,info.st_size,info.st_mtime_ns
+      if geometry_migration_needed(*args) or (color and migration_needed(*args)):return
     name=cached['name']
     if name and re.fullmatch(r'[a-f0-9]{64}(?:-color)?\.png',name) and name.endswith('-color.png')==color:
      image=record.parent/name
@@ -381,20 +294,33 @@ def build_preview(p,color,stamp):
  if image and p.is_dir() and preview_stamp(p,color)==stamp:
   try:
    record.parent.mkdir(parents=True,exist_ok=True)
-   dump(record,dict(stamp=stamp,name=image.name,schema=2))
+   dump(record,dict(stamp=stamp,name=image.name,schema=3))
   except OSError:pass
  return image
 
-def build_wuwa(p,color,preview=None):
+@lru_cache(maxsize=24)
+def read_declarations(path,size,mtime):
+ return read(path)
+
+def wuwa_inputs(p):
  docs=[];vals={};stamp=[]
  for f in inis(p):
   if f.stat().st_size>5000000:continue
-  safe(f,p);s=read(f).lower()
-  stamp.append(str(f.relative_to(p))+str(f.stat().st_mtime_ns))
-  for k,v in re.findall(r'(?m)^\s*global\s+(?:persist\s+)?\$(\w+)\s*=\s*(-?\d+(?:\.\d+)?)',s):
-   vals.setdefault(k,float(v))
+  safe(f,p);info=f.stat();s=read_declarations(f,info.st_size,info.st_mtime_ns)
+  stamp.append(str(f.relative_to(p))+str(info.st_mtime_ns))
   docs.append((f,s))
- options=list(mesh_options(p,docs,asset_catalog(p)))
+ from viewer_rules import local_values
+ documents=ini.link(docs)
+ for _,source in documents:
+  scope=next((section.scope for section in ini.own(source) if section.scope),'')
+  for k,v in local_values(source,{}).items():
+   vals.setdefault(k,v)
+   if scope:vals.setdefault('\\'+scope+'\\'+k,v)
+ options=list(mesh_options(p,documents,asset_catalog(p)))
+ return options,vals,stamp
+
+def build_wuwa(p,color,preview=None):
+ options,vals,stamp=wuwa_inputs(p)
  for _,d,_ in options:
   for name in ('Index.buf','Position.buf'):
    buf=d/name
@@ -412,7 +338,6 @@ def build_wuwa(p,color,preview=None):
   for _,d,_ in options:
    for file in [d/'TexCoord.buf',*texture_files(d,p)]:
     if file and file.is_file() and file.resolve()==file:files.append((str(file.relative_to(p)).lower(),file.stat().st_mtime_ns,file.stat().st_size))
-  if not files:return
   key=hashlib.sha256((key+COLOR_VERSION+repr(sorted(files))).encode()).hexdigest()+'-color'
  root=BASE/'covers/models';root.mkdir(parents=True,exist_ok=True)
  dest=root/(key+'.png')
@@ -422,101 +347,54 @@ def build_wuwa(p,color,preview=None):
   record=preview_record(p,color)
   try:
    previous=json.loads(record.read_text('utf8')) if record.stat().st_size<1024 else {}
-   if isinstance(previous,dict) and previous.get('schema')==2 and previous.get('stamp')!=preview:
+   if isinstance(previous,dict) and (previous.get('stamp')!=preview or previous.get('schema',0)<3):
     dest=root/(hashlib.sha256((key+preview).encode()).hexdigest()+('-color' if color else '')+'.png')
   except (OSError,ValueError,TypeError):pass
  if dest.is_file() and dest.stat().st_size>8:return dest
- with contextlib.ExitStack() as stack:
-  for _,mesh,_ in options:
-   if mesh.short:mesh.expand_indices(P(stack.enter_context(tempfile.TemporaryDirectory())))
-  return render_options(p,color,options,vals,extras if color else {},root,dest,preview)
+ return render_options(p,color,options,vals,root,dest,preview)
 
-def render_options(p,color,options,vals,extras,root,dest,preview=None):
+def ordered_meshes(options):
  # Prefer a complete portrait variant to a slightly larger body-only package.
  def rank(o):
   size,d,s=o
-  return size*(1.12 if '[textureoverridecomponent6]' in s or '[textureoverridecomponent7]' in s else 1)
- for args in ([],['--parts']):
-  for size,d,s in sorted(options,key=rank,reverse=True)[:12]:
-   slots={} if color else None
-   body=batches(s,vals,slots)
-   if not body and vals.get('swapvar')==0 and 'master\\swapvar' in s:
-    body=batches(s,dict(vals,swapvar=1),slots)
-   if not body:continue
+  components=ini.components(s)
+  head=any(c.component in ('6','7') for c in components)
+  # A directly bound body surface is stronger evidence than a slightly
+  # larger alternate mesh with only unrelated standalone overrides.
+  bound=sum(any(c.op.startswith('ps-t') and c.arg.removeprefix('ref ') in d.refs
+                for c in section.commands) for section in components)
+  return size*(1.12 if head else 1)*(1.12 if bound>=3 else 1)
+ return sorted(options,key=rank,reverse=True)[:12]
+
+def draw_batches(s,vals,slots,opacity=None):
+ body=batches(s,vals,slots,opacity=opacity)
+ if not body and vals.get('swapvar')==0 and any('master\\swapvar' in c.arg for section in ini.own(s) for c in section.commands):
+  body=batches(s,dict(vals,swapvar=1),slots,opacity=opacity)
+ return body
+
+def render_options(p,color,options,vals,root,dest,preview=None):
+ from wuwa.scene import scenes
+ with contextlib.closing(scenes(p,inputs=(options,vals,None),color=color)) as candidates:
+  for scene in candidates:
    try:
     with tempfile.TemporaryDirectory() as tmp:
      folder=P(tmp)
-     cmd=color_inputs(p,d,s,body,folder,slots,vals,extras=extras.get(component_id(s),())) if color else body
-     if not cmd:continue
-     render_dir,cmd=attach_mesh(p,d,options,vals,cmd,folder,color)
-     if isinstance(render_dir,MeshFiles):render_dir=render_dir.stage(folder,color)
-     flags=['--color',tmp,'--parts'] if color else args
-     res=subprocess.run([str(RENDERER),str(render_dir),*flags],input=cmd.encode(),capture_output=True,timeout=32,creationflags=subprocess.CREATE_NO_WINDOW)
+     render_dir=scene.buffers
+     if isinstance(render_dir,MeshFiles):render_dir=render_dir.stage(folder,scene.color)
+     if scene.color:
+      for index,(path,record,role) in scene.materials.items():
+       if not path:
+        if not write_material(folder,index,neutral_material(role)):raise ValueError('Material')
+        continue
+       side=min(1<<(max(record[:2])-1).bit_length(),2048 if max(record[:2])>=4096 and index<=6 else 1024 if index<=16 else 512 if index<=96 else 256)
+       if not write_material(folder,index,decode_map(path,record,side,True),True):raise ValueError('Material')
+     for args in ([['--color',tmp,'--parts']] if scene.color else [[],['--parts']]):
+      res=subprocess.run([str(RENDERER),str(render_dir),*args],input=scene.commands.encode(),capture_output=True,timeout=32,creationflags=subprocess.CREATE_NO_WINDOW)
+      if not res.returncode and res.stdout.startswith(b'\x89PNG'):
+       if preview is not None and (not p.is_dir() or preview_stamp(p,color)!=preview):return
+       tmp=root/(uuid.uuid4().hex+'.tmp');tmp.write_bytes(res.stdout);os.replace(tmp,dest);return dest
    except (OSError,ValueError,RuntimeError,struct.error,subprocess.TimeoutExpired):continue
-   if not res.returncode and res.stdout.startswith(b'\x89PNG'):
-    if preview is not None and (not p.is_dir() or preview_stamp(p,color)!=preview):return
-    tmp=root/(uuid.uuid4().hex+'.tmp');tmp.write_bytes(res.stdout);os.replace(tmp,dest);return dest
-  if color:break
 
-
-def attach_mesh(p,d,options,vals,cmd,folder,color):
- # Join complementary mesh packages in the same WWMI coordinates.
- import array
- if len(options)<2:return d,cmd
- src=next(s for _,path,s in options if path==d)
- size=(d/'Position.buf').stat().st_size
- if not 120000<=size<=24000000:return d,cmd
- def bounds(path):
-  v=array.array('f',(path/'Position.buf').read_bytes())
-  return min(v[2::3]),max(v[2::3])
- lo,hi=bounds(d)
- upper=lo>40 and hi>110 and hi-lo>45
- if not upper and (hi-lo<90 or lo>20 or '[textureoverridecomponent5]' in src):return d,cmd
- companions=[];inferred=[]
- for length,path,s in options[:16]:
-  if path==d or not 24000<length<min(size*(1.5 if upper else .65),2400000):continue
-  if upper:
-   # Split exports may pair a jacket/hair mesh with legs, face and eyes.
-   low,high=bounds(path)
-   named=re.search(r'(?:^|[\\/ _.-])(down|lower|legs|bottom|pants|下身|下半身)(?:$|[\\/ _.-])',str(path.relative_to(p)).lower())
-   if -15<low<20 and lo+5<high<hi+12:
-    if named or high<lo+35:companions.append((length,path,s))
-    elif high>hi-24:
-     # Some lower-body packages also contain disconnected eyes/face.
-     levels={int(z) for z in array.array('f',(path/'Position.buf').read_bytes())[2::3]}
-     if not any(z in levels for z in range(int(hi)-40,int(hi)-30)):
-      inferred.append((length,path,s))
-   continue
-  hair=re.search(r'(?:hair|头发|頭髮|髪|волос|(?:^|[\\/])h[\\/])',str(path.relative_to(p)).lower()+' '+s[:250])
-  if any(k in str(path.relative_to(p)).lower() for k in ('freeze','crystal','effect')):continue
-  low,high=bounds(path)
-  if low<lo+(hi-lo)*.28 or abs(high-hi)>18 or high-low<12:continue
-  if hair:companions.append((length,path,s))
-  elif low>lo+(hi-lo)*.40 and '[textureoverridecomponent1]' in s and '[textureoverridecomponent2]' not in s:
-   inferred.append((length,path,s))
- if not companions and len(inferred)==1:companions=inferred
- for _,path,s in sorted(companions,key=lambda o:-o[0]):
-  try:
-   local=vals.copy()
-   if upper:
-    for k,v in re.findall(r'(?m)^\s*global\s+(?:persist\s+)?\$(\w+)\s*=\s*(-?\d+(?:\.\d+)?)',s):local[k]=float(v)
-   slots={};body=batches(s,local,slots)
-   if not body:continue
-   first=max(int(x.split()[2]) for x in cmd.splitlines()) if color else 0
-   extra=color_inputs(p,path,s,body,folder,slots,local,first) if color else body
-   if not extra:continue
-   base=(d/'Index.buf').stat().st_size
-   if base+(path/'Index.buf').stat().st_size>48000000:continue
-   idx=array.array('I',(path/'Index.buf').read_bytes())
-   if max(idx)*12>=(path/'Position.buf').stat().st_size:continue
-   add=array.array('I',(i+size//12 for i in idx))
-   (folder/'Index.buf').write_bytes((d/'Index.buf').read_bytes()+add.tobytes())
-   for name in (['Position.buf','TexCoord.buf'] if color else ['Position.buf']):
-    (folder/name).write_bytes((d/name).read_bytes()+(path/name).read_bytes())
-   lines=[str(int(line.split(' ',1)[0])+base//4)+' '+line.split(' ',1)[1] for line in extra.splitlines()]
-   return folder,cmd+'\n'+'\n'.join(lines)
-  except (ValueError,OSError,struct.error):continue
- return d,cmd
 
 def silver_meshes(data,start_at=0,stop_at=None):
  # Contiguous UE skeletal index buffer followed by a float3 position buffer.
@@ -1062,7 +940,7 @@ def decode_blocks(payload,w,h,n,side,rgba=False):
   return bytes(small.constBits())
  # Filter straight RGB separately: many WWMI diffuse textures store
  # valid colour in texels with zero alpha.
- if (w,h)==(side,side):return bytearray(rgb)
+ if side is None or (w,h)==(side,side):return bytearray(rgb)
  source=QImage(rgb,w,h,w*4,QImage.Format_RGBX8888)
  small=source.scaled(side,side,Qt.IgnoreAspectRatio,Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBX8888)
  result=bytearray(small.constBits())
@@ -1071,8 +949,7 @@ def decode_blocks(payload,w,h,n,side,rgba=False):
  result[3::4]=bytes(mask.constBits())
  return result
 
-def write_material(folder,index,image,cutout=False):
- if not image:return False
+def material_mode(image,cutout):
  alpha=image[3::4]
  # Mode is stored in a separate flag byte before the pixels.
  mode=0
@@ -1081,6 +958,11 @@ def write_material(folder,index,image,cutout=False):
   if alpha.count(255)<len(alpha)*.05 and len(alpha)>=1024*1024:
    sample=range(0,len(alpha),127)
    if sum(1 for i in sample if image[i*4]==0 and image[i*4+1]==0 and image[i*4+2]==0 and 30<alpha[i]<190)>.025*len(sample):mode=2
+ return mode
+
+def write_material(folder,index,image,cutout=False):
+ if not image:return False
+ mode=material_mode(image,cutout)
  with (folder/(str(index)+'.rgba')).open('wb') as stream:
   stream.write(bytes([mode]));stream.write(image)
  return True
@@ -1111,7 +993,7 @@ def classify_map(rgb):
  if skin>560 and mirror>565 and sum(max(px)<165 for px in pixels[64*42:])>160:return 'face'
  return 'base'
 
-def geometry_samples(d,slots):
+def geometry_samples(d,slots,per_draw=None):
  # Sample the UVs and height of each drawn component, not unused variants.
  import mmap
  result={}
@@ -1121,12 +1003,14 @@ def geometry_samples(d,slots):
    first,num=map(int,command.split())
    if (first+num)*4>len(ids):raise ValueError('indices')
    samples=result.setdefault(comp,[])
+   start=len(samples)
    for i in range(first,first+num,max(1,num//180)):
     j=struct.unpack_from('<I',ids,4*i)[0]
     if (j+1)*16>len(uv):raise ValueError('vertex')
     u,v=struct.unpack_from('<ee',uv,16*j)
     if not (-100<u<100 and -100<v<100):continue
     samples.append((struct.unpack_from('<f',pos,12*j+8)[0],3*(int(u%1*64)+64*int(v%1*64))))
+   if per_draw is not None:per_draw[command]=samples[start:]
  return result
 
 def neutral_material(role):
@@ -1152,233 +1036,3 @@ def neutral_material(role):
    pixels.extend(min(255,int(c)) for c in rgb)
    pixels.append(255)
  return pixels
-
-def color_inputs(p,d,s,body,folder,slots,vals=None,first=0,extras=()):
- vals=vals or {}
- tex=d/'TexCoord.buf'
- if not tex:return
- safe(tex,p)
- if tex.stat().st_size*3!=(d/'Position.buf').stat().st_size*4:return
- # Effect shaders can redraw the face/body with their own index buffer
- # starting at zero. They must not overwrite the base material assignments.
- if any(comp is not None for comp,_ in slots.values()):
-  slots={k:v for k,v in slots.items() if v[0] is not None}
-  body='\n'.join(slots)
- if len(slots)>4096:return
- samples=geometry_samples(d,slots)
- heights=[z for points in samples.values() for z,_ in points]
- if not heights:return
- top=max(heights);height=top-min(heights)
- candidates={};records={};types={};maps={};choices={}
- # Keep full paths as keys. Different materials can both be named Base.dds.
- refs=d.refs if isinstance(d,MeshFiles) else {k:v[0] for k,v in resources(s,asset_catalog(p),d.parent.relative_to(p)).items()}
- # A runtime shader check may hide the bind during a static preview.
- # A unique diffuse reference in that same section is still usable.
- section_maps={}
- for m in re.finditer(r'(?m)^\s*\[textureoverridecomponent(\d+)\]([^\[]*)',s):
-  names={refs.get(x) for x in re.findall(r'(?m)^\s*ps-t3\s*=\s*(?:ref\s+)?(resource[\w.-]+)',m[2])}
-  section_maps.setdefault(m[1],set()).update(names-{None})
- explicit={refs.get(name) for _,bindings in slots.values() for slot,name in bindings.items()
-           if slot=='diffuse' or slot.startswith('filter')}
- used={refs.get(k) for _,bindings in slots.values() for k in bindings.values()}
- for names in section_maps.values():used.update(names)
- paths={};alternate={};fallback={};unlabelled=[];aliases={};body_maps=[]
- for key,f in refs.items():aliases.setdefault(f,[]).append(key)
- # Some authors use TextureOverride/this instead of a ps-t binding.
- overrides=set(re.findall(r'(?m)^\s*this\s*=\s*(?:ref\s+)?(resource[\w.-]+)',s))
- replacements={refs[n] for n in overrides if n in refs}
- active_refs=set()
- if overrides:batches(s,vals,active_refs=active_refs)
- preferred={refs[n] for n in active_refs if n in refs}
- order={f:i for i,f in enumerate(aliases)}
- def preference(f):return (f in replacements and f not in preferred,order.get(f,len(order)),f.name.lower())
- for f in texture_files(d,p):
-  label=material_hint(f,aliases.get(f,()))
-  simple=re.fullmatch(r'(face|eyes?|iris|hair|ha|hb|f|e)(?:_?d)?(\d*)',label)
-  role=None
-  if simple and (len(simple[1])>2 or f in replacements):
-   role={'f':'face','eyes':'eye','iris':'eye','e':'eye','ha':'0','hb':'1','hair':'0'}.get(simple[1],simple[1])
-  named=re.fullmatch(r'c(\d+)_diffusemap(.*)',label)
-  m=re.fullmatch(r'(?:[a-z]-?)?components?-(\d+(?:-\d+)*)\s+t=([a-f0-9]{8})(.*)',label)
-  diffuse=label in ('diffuse','diffusemap','body_diffuse','basecolor','albedo') and f not in used and f not in replacements
-  if not named and not m and not diffuse and not role and f not in used and f not in replacements:continue
-  desc=dds_record(f,p,f in explicit or diffuse or bool(named))
-  if not desc:continue
-  paths[f]=f;records[f]=desc
-  if role:alternate.setdefault(role,[]).append(f)
-  if diffuse:body_maps.append(f)
-  if not (role or named or m) and (diffuse or f in replacements):unlabelled.append(f)
-  if named:
-   suffix=named[2].lower()
-   if 'wet' in suffix and not vals.get('wet'):continue
-   if ('white' in suffix and vals.get('color')==0) or ('black' in suffix and vals.get('color')==1):continue
-   for i in named[1]:candidates.setdefault(i,[]).append((f,1,False))
-  if m:
-   comps=m[1].split('-')
-   for i in comps:candidates.setdefault(i,[]).append((f,len(comps),bool(m[3])))
- own_names={f.name.lower() for f in paths}
- for f in extras:
-  if f.name.lower() in own_names:continue
-  try:
-   desc=dds_record(f,WU)
-   if not desc:continue
-   records[f]=desc
-   for c in f.stem.split(' ')[0].split('-')[1:]:fallback.setdefault(c,[]).append(f)
-  except (OSError,ValueError):continue
- def classify(f):
-  if f not in types:
-   if len(types)>=192:return 'invalid',None
-   rgb=decode_map(f,records[f],64)
-   types[f]=classify_map(rgb),rgb
-  return types[f]
- def role_for(comp):
-  points=samples.get(comp)
-  if not points or height<60:return
-  zs=[z for z,_ in points]
-  if comp=='1' and max(zs)>top-height*.2 and min(zs)>top-height*.80:return comp
-  if min(zs)<top-height*.33:return
-  extent=max(zs)-min(zs)
-  if comp=='2' and 9<extent<20:return 'face'
-  if comp in ('5','6','7','8') and 1.4<extent<4.2 and len(points)>=120:
-   us=[j//3%64 for _,j in points];vs=[j//192 for _,j in points]
-   if max(us)-min(us)>48 and max(vs)-min(vs)>48:return 'eye'
-  if comp in ('0','1'):return comp
- roles={comp:role_for(comp) for comp in samples}
- # A hash-only override can omit component numbers entirely. Use shape,
- # UV coverage and the atlas type as a last resort for these exports.
- if len(body_maps)==1:
-  for c in samples:
-   if c not in ('0','1','2') and roles[c]!='eye':candidates.setdefault(c,[]).append((body_maps[0],1,False))
- if not candidates and unlabelled and not any(b.get('diffuse') in refs for _,b in slots.values()):
-  unlabelled.sort(key=preference)
-  if preferred.intersection(unlabelled):
-   unlabelled=[f for f in unlabelled if f not in replacements or f in preferred]
-  for c,pts in samples.items():
-   if not pts:continue
-   z=[a for a,_ in pts];extent=max(z)-min(z)
-   if height>60 and min(z)>top-height*.33:
-    if 9<extent<19 and any(classify(f)[0]=='face' for f in unlabelled[:32]) and c=='0' and roles.get('2')!='face':
-     roles[c]='face'
-   if 1.4<extent<4.2 and len(pts)>=120 and min(z)>90 and max(j//192 for _,j in pts)-min(j//192 for _,j in pts)>48:
-    roles[c]='eye'
-   for f in unlabelled[:64]:
-    kind,rgb=classify(f)
-    if kind=='invalid':continue
-    if roles[c] in ('face','eye'):
-     if kind==('face' if roles[c]=='face' else 'iris'):candidates.setdefault(c,[]).append((f,1,False))
-    elif kind=='base' and (records[f][0]>=1024 or len(unlabelled)==1):
-     candidates.setdefault(c,[]).append((f,1,False))
-  # With hash-only overrides the component number may be lost. Group
-  # near-identical recolours before matching equally many large pieces in
-  # export order. Do not assign accessories or guess across different sizes.
-  pieces=[c for c,a in samples.items() if c and c.isdigit() and roles[c] not in ('face','eye')
-          and a and max(z for z,_ in a)-min(z for z,_ in a)>24 and c in candidates]
-  if 2<=len(pieces)<=8 and not any(b.get('3') in refs for _,b in slots.values()):
-   atlas=[];signatures=[]
-   for f,_,_ in candidates[pieces[0]]:
-    if records[f][0]<2048:continue
-    rgb=classify(f)[1]
-    if not rgb:continue
-    sig=rgb[::17]
-    if any(sum(abs(a-b) for a,b in zip(sig,other))<len(sig)*7 for other in signatures):continue
-    atlas.append(f);signatures.append(sig)
-    if len(atlas)>len(pieces):break
-   if len(atlas)==len(pieces) and len({records[f][:2] for f in atlas})==1:
-    for c,f in zip(sorted(pieces,key=int),atlas):
-     candidates[c]=[(x,n,x!=f) for x,n,_ in candidates[c]]
- def choose(comp):
-  points=samples.get(comp)
-  if not points:return None
-  role=roles[comp]
-  for f in sorted(alternate.get(role,()),key=preference):
-   kind,_=classify(f)
-   if kind!='invalid' and (role!='face' or kind=='face'):return f
-  head=min(z for z,_ in points)>top-height*.28 and height>60
-  best=-100;choice=None;shared_hair=None;has_iris=False
-  for f,shared,variant in candidates.get(comp,[]):
-   if shared>3 and not head and records[f][0]<2048:continue
-   kind,rgb=classify(f)
-   if kind=='invalid':continue
-   if kind=='iris' and role not in ('eye',None):
-    has_iris=True
-    continue
-   if role=='face' and kind!='face' and shared>1:continue
-   if role in ('0','1') and shared>3:
-    if kind=='base' and records[f][0]>=2048 and shared_hair is None and not variant:
-     shared_hair=f
-    continue
-   face=kind=='face' and head and (comp=='2' or shared==1)
-   if shared>3 and not face and (records[f][0]<2048 or head):continue
-   # Compare the occupied UVs to the background of each candidate.
-   blank=sum(max(rgb[j:j+3])<10 for _,j in points)/len(points)
-   if blank>.78:continue
-   score=30*face-5*(shared>3)+min(records[f][:2]).bit_length()-1.15*(shared>1)-variant-blank*10
-   if role=='eye':
-    # Iris atlases have a luminous lower arc and dark surround. Prefer
-    # them over flat gray masks exported for the same draw.
-    arc=sum(sum(rgb[j:j+3]) for j in (3*(y*64+x) for x in (20,28,36,44) for y in (40,44,48)))/36
-    edge=sum(sum(rgb[j:j+3]) for j in (3*(y*64+x) for x in (3,60) for y in (12,24,36)))/18
-    score+=max(-5,min(9,(arc-edge)/13))+15*(kind=='iris')
-   if comp in ('0','1') and shared<=2 and kind!='face':
-    if records[f][0]>=1024 and records[f][1]>=1024:score+=1
-   if kind=='face' and not face and shared>1:score-=10
-   if score>best:best=score;choice=f
-  if role and (choice is None or role in ('0','1') and all(n>1 for _,n,_ in candidates.get(comp,()))):
-   for f in sorted(fallback.get(comp,())):
-    kind,rgb=classify(f)
-    if kind=='invalid' or (kind=='face')!=(role=='face') or (kind=='iris' and role!='eye'):continue
-    if role!='face' and f.stem.split(' ')[0].count('-')>1:continue
-    if sum(max(rgb[j:j+3])<10 for _,j in points)<.72*len(points):return f
-  return choice or (shared_hair if has_iris else None)
- count=total=0
- # Prioritise the face and eyes before the bounded material budget fills
- # on heavily accessorised outfits. Keep triangle order in the final stream.
- # A component can bind several sRGB textures, including small detail maps.
- # Try the largest first, after any explicitly named diffuse map.
- def filter_size(resource):
-  width,height,_=records.get(refs.get(resource),(0,0,0))
-  return width*height
- ordered=body.splitlines()
- cmds={}
- for command in sorted(ordered,key=lambda c:roles.get(slots[c][0]) not in ('face','eye')):
-  num=int(command.split()[1]);total+=num
-  comp,bindings=slots[command];path=None
-  filtered=[slot for slot in bindings if slot.startswith('filter')]
-  filtered.reverse()
-  filtered.sort(key=lambda slot:filter_size(bindings[slot]),reverse=True)
-  # A newer explicit diffuse assignment wins over stale bindings. For
-  # consecutive unnamed sRGB filters, prefer the largest usable map.
-  explicit_slots=[slot for slot in reversed(bindings) if slot in ('3','diffuse')]
-  latest=next((slot for slot in reversed(bindings) if slot in ('3','diffuse') or slot.startswith('filter')),None)
-  order=filtered+explicit_slots if latest in filtered else explicit_slots+filtered
-  for slot in [*order,'9','1','0','2']:
-   f=paths.get(refs.get(bindings.get(slot)))
-   if f and classify(f)[0]!='invalid' and not (classify(f)[0]=='iris' and roles.get(comp) in ('0','1','face')):
-    path=f;break
-  if not path and comp not in candidates:
-   options=[paths[n] for n in section_maps.get(comp,()) if n in paths]
-   if len(options)==1 and classify(options[0])[0]!='invalid':path=options[0]
-  if not path:
-   if comp not in choices:choices[comp]=choose(comp)
-   path=choices[comp]
-  if path and path not in maps and first+len(maps)<192:
-   side=min(1<<(max(records[path][:2])-1).bit_length(),2048 if max(records[path][:2])>=4096 and len(maps)<6 else 1024 if len(maps)<16 else 512 if len(maps)<96 else 256)
-   idx=first+len(maps)+1
-   if write_material(folder,idx,decode_map(path,records[path],side,True),True):maps[path]=idx
-  idx=maps.get(path,0)
-  if idx:count+=num
-  elif roles.get(comp) in ('face','eye'):
-   role=roles[comp]
-   if role not in maps and first+len(maps)<192:
-    idx=first+len(maps)+1
-    if write_material(folder,idx,neutral_material(role)):maps[role]=idx
-   idx=maps.get(role,0)
-  # A textureless transparent lens sits directly over the iris. Require
-  # both an eyewear declaration and matching geometry to avoid hiding masks.
-  lens=False
-  if not idx and comp in ('6','7','8','9') and re.search(r'glasses|eyewear|眼镜|眼鏡|очки',p.name+' '+s[:2048],re.I):
-   zs=[z for z,_ in samples.get(comp,())]
-   eyes=[z for c,a in samples.items() if roles[c]=='eye' for z,_ in a]
-   lens=bool(zs and eyes and 2<max(zs)-min(zs)<6 and abs(max(zs)+min(zs)-max(eyes)-min(eyes))<3)
-  cmds[command]=command+' '+str(idx)+(' lens' if lens else '')
- if count>=total*.60:return '\n'.join(cmds[k] for k in ordered)

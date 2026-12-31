@@ -3,6 +3,14 @@ import sys,os,traceback
 ROOT=Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve().parent
 if ROOT.name=='src':ROOT=ROOT.parent
 os.chdir(ROOT)
+if __name__=='__main__' and '--viewer-model' in sys.argv:
+ try:
+  import viewer_model
+  viewer_model.run()
+ except Exception:
+  # A non-zero exit is handled by Viewer.failed, including in windowed builds.
+  sys.exit(1)
+ sys.exit()
 if __name__=='__main__' and '--preview-worker' in sys.argv:
  import preview_worker
  preview_worker.run()
@@ -204,7 +212,9 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   if conf:stats+=tr_msg('\nКонфликты в группах: {conf}', conf=conf)
   self.stats.setText(stats)
   self.render();self.detail.fill(g,self.p);QTimer.singleShot(0,self.scrollto)
-  if self.game and self.prefs.get('showIcons',True):self.feed.silver_icons()
+  if self.prefs.get('showIcons',True):
+   if self.game:self.feed.silver_icons()
+   else:self.feed.wuwa_icons()
   if self.overlay.isVisible():self.overlay.sync()
  def scrollto(self):
   for x in self.tiles:
@@ -653,6 +663,8 @@ class Main(Chrome,ReleaseUI,QMainWindow):
   QTimer.singleShot(0,QApplication.quit)
 
 if __name__=='__main__':
+ import viewer
+ viewer.register()
  app=QApplication(sys.argv);app.setStyle('Fusion');app.setStyleSheet(CSS)
  if '--ui-check' in sys.argv:
   (BASE/'work').mkdir(exist_ok=True)

@@ -10,6 +10,33 @@ import setup_ui
 
 
 class LibraryLayout(unittest.TestCase):
+    def test_portrait_fallbacks_are_game_specific(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            sp = base / 'SP'
+            wu = base / 'WuWa'
+            name = 'Unknown Group'
+            mod = sp / name / 'mod.pak'
+            sp_group = (name, mod.parent, [mod])
+            wu_group = (name, wu / name, [])
+            portrait = base / 'portraits' / (name + '.png')
+            portrait.parent.mkdir()
+            portrait.touch()
+            with patch.multiple(library, BASE=base, SP=sp, WU=wu), \
+                    patch.object(library, 'prefs', return_value={}) as prefs, \
+                    patch.object(library, 'silver_catalog', return_value={}), \
+                    patch.object(library, 'picture', return_value=None) as picture:
+                self.assertIsNone(library.portrait(sp_group))
+                picture.assert_called_once_with(mod, mod.parent)
+                self.assertEqual(library.portrait(wu_group), portrait)
+                self.assertIsNone(library.portrait(('Unlisted', wu / 'Unlisted', [])))
+                custom = base / 'covers/icons/custom.png'
+                custom.parent.mkdir(parents=True)
+                custom.touch()
+                for group in (sp_group, wu_group):
+                    prefs.return_value = {'folderIcons': {library.group_token(group): custom.name}}
+                    self.assertEqual(library.portrait(group), custom)
+
     def test_detect_portable_xxmi_in_another_installation(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

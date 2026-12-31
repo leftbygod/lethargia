@@ -1,0 +1,422 @@
+import contextlib
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import library
+import viewer_model
+import viewer_rules
+import modelcover
+from test_render_layout import pack
+from wuwa import ini, evaluate
+
+
+class SceneTests(unittest.TestCase):
+    def test_initially_hidden_mesh_keeps_controls_and_checked_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('drawindexed = 6, 0, 0',
+                'if $show\ndrawindexed = 6, 0, 0\nendif').replace('drawindexed = 6, 6, 0',
+                'if $show\ndrawindexed = 6, 6, 0\nendif') + '''
+[Constants]
+global $show = 0
+[KeyShow]
+key = A
+type = cycle
+$show = 0,1
+''')
+            with patch.object(library, 'WU', root):
+                def header(state):
+                    payload = viewer_model.prepare(mod, quality=1024, live=True, state=state)
+                    return json.loads(payload[4:4+struct.unpack_from('<I', payload)[0]])
+                initial = header({})
+                self.assertEqual(initial['controls'][0]['key'], 'show')
+                self.assertEqual(initial['indices'], 12)
+                self.assertFalse(any(p['visible'] for p in initial['parts']))
+                self.assertFalse(initial['textures'])
+                self.assertIsNone(viewer_model.resident_selection(initial, {'show': 1}))
+                shown = header({'show': 1})
+                self.assertTrue(all(p['visible'] for p in shown['parts']))
+                self.assertEqual(len(shown['textures']), 2)
+                self.assertEqual(viewer_model.resident_selection(shown, {'show': 0}), [])
+                with self.assertRaises(ValueError):
+                    viewer_model.prepare(mod, quality=1024)
+                source.write_text(source.read_text().replace('6, 6, 0', '6, 12, 0'))
+                with self.assertRaises(ValueError):
+                    header({})
+
+    def test_oversized_ini_does_not_hide_other_keys(self):
+        from menu_maker import cycles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bad = 'value=' + 'x' * 16385
+            (root / 'bad.ini').write_text(bad)
+            (root / 'good.ini').write_text('''[Constants]
+global $show = 0
+[KeyShow]
+key = A
+type = cycle
+$show = 0,1
+''')
+            with self.assertRaisesRegex(ValueError, 'INI limit'):
+                ini.parse(bad)
+            self.assertEqual([row[2] for row in cycles(root, preview=True)], [('$show',)])
+
+    def test_scoped_filter_and_sheet_materials(self):
+        from wuwa.scene import scenes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(('namespace = body\n' + source.read_text()).replace(
+                'ps-t3 = ref ResourceA', r'''hash = 12345678
+ps-t[FilterGlobal] = ref Resource\prop\map''').replace(
+                'ps-t3 = ref ResourceB', 'hash = 12345678\nrun = CommandListSheet') + '''
+[FilterGlobal]
+match_format = BC7_UNORM_SRGB
+[CommandListSheet]
+ps-t0 = ResourceNormal
+ps-t2 = ResourcePaint
+ps-t9 = ResourceGloss
+[ResourceNormal]
+filename = Textures/PN.dds
+[ResourcePaint]
+filename = Textures/PD.dds
+[ResourceGloss]
+filename = Textures/Shine.dds
+''')
+            for name in ('PN', 'PD', 'Shine'):
+                (source.parent / 'Textures' / (name + '.dds')).write_bytes(
+                    (source.parent / 'Textures/Two.dds').read_bytes())
+            (source.parent / 'prop.ini').write_text('''namespace = prop
+[TextureOverrideComponent0]
+hash = 87654321
+[ResourceMap]
+filename = Textures/One.dds
+''')
+            with patch.object(library, 'WU', root):
+                for live in (False, True):
+                    with contextlib.closing(scenes(mod, live=live)) as models:
+                        scene = next(models)
+                        self.assertEqual(scene.commands.splitlines(), ['0 6 0', '6 6 1'])
+                        self.assertEqual(scene.materials[1][0].name, 'PD.dds')
+
+    def test_surface_pass_preserves_nested_user_conditions(self):
+        source = """[TextureOverrideComponent0]
+run = CommandListSurface
+if $enabled
+    if ps-t1->format == 99 && ps-t2->format == 87
+        run = CommandListGeometry
+    else
+        drawindexed = 3, 0, 0
+    endif
+endif
+if $unknown && ps-t1->format == 99
+    drawindexed = 3, 6, 0
+endif
+[CommandListSurface]
+ResourceSaved = ref ps-t1
+local $main = o0->format == 10 && ps-t1->format == 99 && ps-t2->format == 87
+if $main
+    if $style == 1
+        ps-t[Filter_C0_D_123] = ref ResourceB
+    else
+        ps-t[Filter_C0_D_123] = ref ResourceA
+    endif
+elif ps-t0->format == 99
+    ps-t[Filter_C0_D_123] = ref ResourceOutline
+endif
+[CommandListGeometry]
+drawindexed = 3, 0, 0
+ps-t1 = ref ResourceSaved
+"""
+        for style, name in enumerate(('resourcea', 'resourceb')):
+            result = evaluate.Evaluation(source, {'enabled': 1, 'style': style}).run()
+            self.assertEqual([(d.first, dict(d.bindings)) for d in result.draws],
+                             [(0, {'diffuse': name})])
+            self.assertIn('inferred surface pass', result.diagnostics)
+        self.assertFalse(evaluate.Evaluation(source, {'enabled': 0, 'style': 1}).run().draws)
+
+    def test_generated_position_uses_bind_pose_and_local_atlas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA', """
+run = CommandListBind
+vb0 = ResourceGenerated
+""") + """
+[CommandListGenerate]
+ResourceGenerated = copy ResourcePositionRW
+""")
+            texture = source.parent / 'Textures' / 'One.dds'
+            texture.rename(texture.with_name('Components-0 t=12345678.dds'))
+            with patch.object(library, 'WU', root):
+                from wuwa.scene import scenes
+                with contextlib.closing(scenes(mod, live=True)) as models:
+                    scene = next(models)
+                    self.assertEqual(scene.materials[1][0].name, 'Components-0 t=12345678.dds')
+                    self.assertEqual(scene.materials[2][0].name, 'Two.dds')
+                    self.assertEqual(scene.buffers / 'Position.buf', source.parent / 'Meshes/Position.buf')
+
+    def test_scoped_calls_restore_and_unknown(self):
+        main = r'''namespace = main
+[TextureOverrideComponent0]
+ps-t3 = ref ResourceOriginal
+run = SnapshotInitialTextures
+run = CommandList\one\bind
+drawindexed = 3, 0, 0
+run = RestoreInitialTextures
+drawindexed = 3, 3, 0
+run = CommandList\two\bind
+drawindexed = 3, 6, 0
+if $unknown
+drawindexed = 3, 9, 0
+else
+drawindexed = 3, 12, 0
+endif
+'''
+        child = '''namespace = {}
+[CommandListBind]
+run = CommandListNested
+[CommandListNested]
+ResourceSaved = ref ps-t3
+ps-t3 = ref ResourceColor
+run = CommandListNested
+'''
+        docs = ini.link([('main', main), ('one', child.format('one')), ('two', child.format('two'))])
+        result = evaluate.Evaluation(docs[0][1], {}).run()
+        self.assertEqual([dict(d.bindings)['3'] for d in result.draws],
+                         [r'resource\one\color', 'resourceoriginal', r'resource\two\color'])
+        self.assertIn('recursive call', result.diagnostics)
+        self.assertIn('$unknown', result.diagnostics)
+
+    def test_position_change_and_material_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            pos = source.parent / 'Meshes/Position.buf'
+            alt = pos.with_name('other.bin')
+            data = bytearray(pos.read_bytes())
+            struct.pack_into('<f', data, 0, -27)
+            alt.write_bytes(data)
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA', '''
+if $shape
+vb0 = ResourceAlt
+else
+vb0 = ResourceXYZ
+endif
+if $paint
+ps-t3 = ref ResourceB
+else
+ps-t3 = ref ResourceA
+endif''') + '''
+[ResourceAlt]
+filename = Meshes/other.bin
+[Constants]
+global $paint = 0
+global $shape = 0
+[KeyShape]
+key = A
+type = cycle
+$shape = 0,1
+[KeyPaint]
+key = B
+type = cycle
+$paint = 0,1
+''')
+            with patch.object(library, 'WU', root):
+                def header(state):
+                    _, payload = viewer_model.load(mod, quality=1024, live=True, state=state)
+                    return json.loads(payload[4:4+struct.unpack_from('<I', payload)[0]])
+                initial = header({})
+                self.assertIsNone(viewer_model.resident_selection(initial, {'shape': 1}))
+                self.assertIsNone(viewer_model.resident_selection(initial, {'paint': 1}))
+                self.assertNotEqual(header({'shape': 1})['geometry'], initial['geometry'])
+                self.assertEqual(header({'paint': 1})['geometry'], initial['geometry'])
+                self.assertEqual(header({})['geometry'], initial['geometry'])
+
+    def test_resource_alias_and_repeated_passes(self):
+        source = '''[TextureOverrideComponent0]
+ResourceAlias = ref ResourceA
+ps-t3 = ref ResourceAlias
+drawindexed = 3, 0, 0
+ps-t3 = ref ResourceB
+drawindexed = 3, 0, 0
+'''
+        result = evaluate.Evaluation(source, {}).run()
+        self.assertEqual([dict(draw.bindings)['3'] for draw in result.draws], ['resourcea', 'resourceb'])
+        self.assertNotEqual(result.draws[0].origin, result.draws[1].origin)
+        evaluate.project(result)
+        self.assertIn('competing passes', result.diagnostics)
+
+    def test_sibling_dhash_is_a_scoped_diffuse_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA',
+                              r'run = CommandList\SiblingDHash\Color\SiblingDHash_Tint'))
+            (source.parent / 'lookup.ini').write_text(r"""
+namespace = SiblingDHash\Color
+[CommandListSiblingDHash_Tint]
+ps-t[Filter_C0_D_12345678] = ref ResourceColor
+drawindexed = 3, 0, 0
+[ResourceColor]
+filename = Textures/Two.dds
+""")
+            _, mesh, text = modelcover.wuwa_inputs(mod)[0][0]
+            linked = viewer_rules.sibling_bindings(mod, mesh, text, {})
+            result = evaluate.Evaluation(linked, {}).run()
+            self.assertEqual(len(result.draws), 2)
+            self.assertEqual(mesh.refs[dict(result.draws[0].bindings)['diffuse']].name, 'Two.dds')
+
+    def test_multiple_buffer_sets_and_signed_base_vertex(self):
+        from wuwa.scene import scenes
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            folder = source.parent / 'Meshes'
+            (folder / 'pos.bin').write_bytes(struct.pack('<fff', 1, 0, 10) * 4)
+            (folder / 'tex.bin').write_bytes(struct.pack('<ee12x', .25, .75) * 4)
+            (folder / 'idx.bin').write_bytes(struct.pack('<3H', 1, 2, 3))
+            source.write_text(source.read_text().replace(
+                'drawindexed = 6, 0, 0', 'drawindexed = 3, 0, 4\nrun = CommandListOther'
+            ).replace('drawindexed = 6, 6, 0', 'drawindexed = 3, 6, 0') + '''
+[CommandListOther]
+run = CommandListSwitch
+ps-t3 = ref ResourceB
+drawindexed = 3, 0, -1
+[CommandListSwitch]
+vb0 = ResourceAlt
+vb2 = ResourceAltUV
+ib = ResourceAltIB
+[ResourceAlt]
+filename = Meshes/pos.bin
+[ResourceAltUV]
+filename = Meshes/tex.bin
+[ResourceAltIB]
+format = R16_UINT
+filename = Meshes/idx.bin
+''')
+            info = source.stat()
+            self.assertTrue(modelcover.geometry_migration_needed(source, info.st_size, info.st_mtime_ns))
+            with patch.object(library, 'WU', root):
+                for kwargs in ({'inputs': modelcover.wuwa_inputs(mod)}, {'live': True}):
+                    with closing(scenes(mod, **kwargs)) as candidates:
+                        scene = next(candidates)
+                        self.assertEqual(struct.unpack('<9I', (scene.buffers / 'Index.buf').read_bytes()),
+                                         (4, 5, 6, 8, 9, 10, 4, 5, 6))
+                        self.assertEqual(struct.unpack_from('<ee', (scene.buffers / 'TexCoord.buf').read_bytes(), 128),
+                                         (.25, .75))
+                        self.assertEqual([scene.materials[int(row.split()[2])][0].name
+                                          for row in scene.commands.splitlines()],
+                                         ['One.dds', 'Two.dds', 'Two.dds'])
+                _, data = viewer_model.load(mod, quality=1024, live=True)
+                header = json.loads(data[4:4+struct.unpack_from('<I', data)[0]])
+                self.assertEqual([d['start'] for d in header['parts']], [0, 3, 6])
+                (folder / 'idx.bin').write_bytes(struct.pack('<3H', 0, 2, 3))
+                with self.assertRaises(ValueError):
+                    viewer_model.load(mod, quality=1024)
+
+    def test_form_and_key_metadata_from_linked_sections_only(self):
+        import viewer_forms
+        from wuwa.state import switches
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / 'mod.ini'
+            text = '''[Constants]
+global $bank = 1
+global $a = 1
+global $b = 0
+global $c = 0
+global $d = 1
+global $cape = 1
+[CommandListSelect]
+if $bank == 2
+$show = $b
+$shade = $d
+else
+$show = $a
+$shade = $c
+endif
+[TextureOverrideComponent0]
+run = CommandListDraw
+[CommandListDraw]
+if $show
+drawindexed = 3, 0, 0
+endif
+if $shade
+ps-t3 = ref ResourceRed
+endif
+if $cape
+drawindexed = 3, 3, 0
+endif
+; Cape visibility
+[KeyCape]
+key = P
+type = cycle
+$cape = 0,1 ; Hidden, Shown
+'''
+            linked = ini.link([(source, text)])[0][1]
+            program = ini.Source('', linked.sections, linked.file)
+            values = viewer_rules.local_values(program, {})
+            profiles = viewer_forms.banks(program, values)
+            self.assertEqual([p.aliases['show'] for p in profiles], ['a', 'b'])
+            controls, _ = switches(root, program, values, {'cape': 0}, profiles[0], root)
+            self.assertEqual(controls[0]['name'], 'Cape visibility')
+            self.assertEqual(controls[0]['options'], ['Hidden', 'Shown'])
+            self.assertEqual(values['cape'], 0)
+
+    def test_shared_object_with_qualified_selector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            mod = root / 'mod'
+            for index in (1, 2):
+                directory = mod / str(index)
+                with zipfile.ZipFile(root / 'mod.zip') as archive:
+                    archive.extractall(directory)
+                source = next(directory.rglob('starter.ini'))
+                text = source.read_text().replace('[TextureOverrideComponent0]',
+                                                  '[TextureOverrideComponent0]\nhash = abcdef12')
+                text = text.replace('drawindexed =', f'if $\\shared\\mode == {index}\ndrawindexed =')
+                text = text.replace('6, 0, 0', '6, 0, 0\nendif').replace('6, 6, 0', '6, 6, 0\nendif')
+                source.write_text(text)
+            (mod / 'master.ini').write_text('namespace = shared\n[Constants]\nglobal persist $mode = 1')
+            with patch.object(library, 'WU', root):
+                self.assertEqual(modelcover.wuwa_inputs(mod)[1][r'\shared\mode'], 1)
+                def header(form):
+                    _, payload = viewer_model.load(mod, quality=1024, live=True, form=form)
+                    return json.loads(payload[4:4+struct.unpack_from('<I', payload)[0]])
+                first, second = header(0), header(1)
+                self.assertEqual(first['forms'], 2)
+                self.assertNotEqual(first['geometry'], second['geometry'])
+                self.assertEqual(header(0)['geometry'], first['geometry'])

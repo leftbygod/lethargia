@@ -2,18 +2,30 @@ from language import tr_msg
 from widgets import *
 import struct
 # Share the author's namespace so paths containing spaces stay out of expressions.
-def cycles(p):
+def cycles(p,preview=False,unsupported=None,comments=None,source=None):
+ from wuwa import ini
  out=[];seen=set()
- for f in inis(p):
+ if source is not None:
+  documents=[(P(s.file),ini.Source('',ini.program(source),s.file))
+             for s in {section.file:section for section in ini.program(source)}.values()]
+ else:
+  documents=[(f,read(f)) for f in inis(p)]
+ for f,s in documents:
   if f.parent.name=='LethargiaPanel':continue
-  s=read(f)
-  ns=re.search(r'(?im)^[ \t]*namespace[ \t]*=[ \t]*([^;\r\n]+)',s)
-  ns=ns[1].strip() if ns else 'Mods\\'+str(p.parent.relative_to(WU)/clean(p)/f.relative_to(p))
+  try:
+   sections=ini.own(s)
+  except ValueError:
+   if unsupported is not None:unsupported.append(True)
+   continue
+  ns=next((section.authored_scope or section.scope for section in sections if section.scope),'')
+  if not ns and preview:ns=str(f.relative_to(p))
+  elif not ns:ns='Mods\\'+str(p.parent.relative_to(WU)/clean(p)/f.relative_to(p))
   if not ns or any(ord(c)<32 for c in ns):continue
-  declared=set(re.findall(r'(?im)^\s*(?:persist\s+global|global(?:\s+persist)?)\s+\$(\w+)',s.lower()))
-  for m in re.finditer(r'(?ims)^[ \t]*\[key([^\]\r\n]*)\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)',s):
-   pairs=[('key = VK_OEM_1' if re.fullmatch(r'(?i)\s*key\s*=\s*;\s*',l) else l.partition(';')[0]).strip().lower() for l in m[2].splitlines()]
-   fields=[tuple(map(str.strip,l.split('=',1))) for l in pairs if l and '=' in l]
+  declared={key for key,_ in ini.declarations(s)}
+  for section in sections:
+   if not section.name.startswith('key'):continue
+   if unsupported is not None:unsupported.append(True)
+   fields=[(c.op,c.arg) for c in section.commands]
    data=dict(fields);targets=[(k,v) for k,v in fields if k.startswith('$')]
    if not targets or not data.get('key') or any(k not in ('key','type','back','condition','smart','wrap') and not k.startswith('$') for k,v in fields):continue
    if data.get('type') not in ('cycle','toggle') or data.get('wrap','true') in ('false','0'):continue
@@ -28,17 +40,23 @@ def cycles(p):
    states=list(zip(*(col*size if len(col)==1 else col for col in cols)))
    if not 2<=len(states)<=128 or len(set(states))!=len(states):continue
    cond=data.get('condition','')
-   if not re.search(r'\$(active\d*|object_detected|activecharacter|modactive)\b',cond):
-    if 'object_detected' not in declared or not re.search(r'(?im)^\s*\$object_detected\s*=\s*1\b',s):continue
-    cond='$object_detected'+(' && ('+cond+')' if cond else '')
-   local=re.sub(r'\$\\\w+(?:\\\w+)+','1',cond)
-   if re.sub(r'\$\w+|[ ()<>=!&|.\d-]','',local) or not set(re.findall(r'\$(\w+)',local))<=declared:continue
+   if not preview:
+    if not re.search(r'\$(active\d*|object_detected|activecharacter|modactive)\b',cond):
+     if 'object_detected' not in declared or not any(c.op=='$object_detected' and c.arg=='1' for block in sections for c in block.commands):continue
+     cond='$object_detected'+(' && ('+cond+')' if cond else '')
+    local=re.sub(r'\$\\\w+(?:\\\w+)+','1',cond)
+    if re.sub(r'\$\w+|[ ()<>=!&|.\d-]','',local) or not set(re.findall(r'\$(\w+)',local))<=declared:continue
+   if unsupported is not None:unsupported.pop()
    ident=(ns.lower(),keys,tuple(states),cond)
    if ident in seen:continue
    seen.add(ident)
-   name=m[1].strip() or keys[0][1:]
+   name=section.label[3:].strip() or keys[0][1:]
    name=LABEL.get(name.lower(),re.sub('([a-z])([A-Z])',r'\1 \2',name).replace('_',' '))
-   hot=' + '.join(x for x in data['key'].upper().replace('VK_','').split() if not x.startswith('NO_'))
+   hot=pretty_key(data['key']) if preview else ' + '.join(x for x in data['key'].upper().replace('VK_','').split() if not x.startswith('NO_'))
+   if comments is not None:
+    note=section.note
+    variants=next((c.comment for c in section.commands if c.op.startswith('$') and c.comment),'')
+    comments[keys]=(note if 2<=len(note)<=64 else '',variants if 2<=len(variants)<=160 else '')
    out.append((name,hot,keys,states,ns,cond))
  return out
 

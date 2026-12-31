@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Open the 3D Viewer from a Wuthering Waves mod card. Rotate and zoom the model, select supported forms and try switches without editing the mod.
+- Static previews and the viewer now share a WuWa scene reader. It follows nested INI commands, scoped resources and per-draw buffer and texture bindings.
+- The viewer keeps controls available when every part starts hidden. It refreshes the first frame after the window becomes visible and renders on demand.
+- Improved material selection for multi-pass shaders and separate objects. Missing textures can leave surfaces gray. Approximate eye materials are labeled.
+- A malformed INI no longer prevents the menu from reading other files in the mod.
+- The manual installer can update an older local Alpha installation to Stable. Public automatic updates remain limited to Stable.
+
 ## 0.1.6.16
 
 - The downloads window now uses Lethargia's title bar, cards and progress indicators. It shows how to reopen downloads after closing the window.

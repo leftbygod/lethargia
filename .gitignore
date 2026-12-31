@@ -5,9 +5,15 @@
 !/LICENSE
 !/requirements.txt
 !/build.py
+!/viewer/
+!/viewer/*.js
+!/viewer/index.html
+!/viewer/LICENSE
 !/src/
 !/src/*.py
 !/src/*.cs
+!/src/wuwa/
+!/src/wuwa/*.py
 !/tests/
 !/tests/test_*.py
 !/tools/

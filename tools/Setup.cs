@@ -443,8 +443,9 @@ class Setup : Form
             if (upgrade) {
                 string previous = Path.Combine(root,channelFile);
                 // Installations predating channels have no channelFile.
-                if (channel == "Stable" && File.Exists(previous) && File.ReadAllText(previous).Trim() != "Stable")
-                    throw new IOException("Alpha requires a local Alpha installer.");
+                // Only a confirmed manual update may switch an Alpha installation to Stable.
+                if (expected != null && File.Exists(previous) && File.ReadAllText(previous).Trim() != "Stable")
+                    throw new IOException("Use the installer manually to switch to Stable.");
                 if (expected != null && channel != "Stable")
                     throw new IOException("Public updates require a Stable package.");
                 var installed = PackageVersion(File.ReadAllText(Path.Combine(root,"version.txt")).Trim());
