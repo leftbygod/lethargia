@@ -12,6 +12,8 @@
 !/src/
 !/src/*.py
 !/src/*.cs
+!/src/wuwa/
+!/src/wuwa/*.py
 !/tests/
 !/tests/test_*.py
 !/tools/

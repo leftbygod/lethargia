@@ -137,7 +137,7 @@ def alternatives(options):
             if number in group:
                 group[number] = None
             else:
-                group[number] = (mesh, ident, key.split('\\')[-1])
+                group[number] = (mesh, ident, key)
     for group in groups.values():
         if not 2 <= len(group) <= 8 or not all(group.values()):
             continue

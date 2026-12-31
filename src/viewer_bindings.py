@@ -7,6 +7,7 @@ from collections import defaultdict
 import library
 import modelcover as cover
 import viewer_rules as rules
+from wuwa import evaluate, ini
 
 FORMAT = re.compile(r'ps-t(\d+)->format\s*==\s*(\d+)\b')
 ALIAS = re.compile(r'(resource[\w.-]+)\s*=\s*ref\s+(resource[\w.-]+)$')
@@ -20,7 +21,7 @@ def labels(source, flags):
     result = {}
     for key in flags:
         matches = re.findall(r'(?m)^[ \t]*(?:if|else if|elif)\s+\$(\w+)_detected\s*'
-                             r'\$\s*' + key + r'\s*=\s*(\d+)\b', source)
+                             r'\$\s*' + re.escape(key) + r'\s*=\s*(\d+)\b', source)
         if len({v for _, v in matches}) >= 2:
             result.update((name, int(v) == flags[key]) for name, v in matches)
     return result
@@ -69,26 +70,6 @@ def surface_layout(lines, signals):
     return {'0': '98', '1': '77', '2': choices.pop()}
 
 
-def condition(expr, values, layout):
-    """Unknown runtime tests have no preview branch, including their else."""
-    if '->format' in expr:
-        if not layout:
-            return None
-        def compare(match):
-            slot, expected = match.groups()
-            if slot not in layout:
-                return match[0]
-            return '$preview_true' if layout[slot] == expected else '$preview_false'
-        expr = FORMAT.sub(compare, expr)
-        values = dict(values, preview_true=1, preview_false=0)
-    if '->' in expr or '@' in expr:
-        return None
-    expr = re.sub(r'&&\s*1\s*$', '', expr).strip()
-    if not rules.valid_expression(expr) or not set(rules.VAR.findall(expr)) <= values.keys():
-        return None
-    return cover.enabled(expr, values)
-
-
 def alias_layout(lines):
     """Only material layouts declared by a local main-pass predicate."""
     for line in lines:
@@ -129,57 +110,6 @@ def binding_inputs(lines, profile):
     return {profile.aliases.get(k, k) for k in used}
 
 
-def draw_bindings(lines, values, flags, layout):
-    """Follow local scalar and resource assignments up to each draw."""
-    aliases = {}
-    slots = {}
-    stack = []
-    enabled = True
-    for line in lines:
-        if line.startswith(('if ', 'elif ', 'else if ')) or line == 'else':
-            if line.startswith('if '):
-                parent, available = enabled, True
-            elif stack:
-                parent, available = stack.pop()
-            else:
-                continue
-            expr = line.removeprefix('else ').removeprefix('elif ').removeprefix('if ')
-            test = True if line == 'else' else condition(expr, values, layout)
-            enabled = parent and available and test is True
-            stack.append((parent, available and test is False))
-            if len(stack) > 48:
-                return
-        elif line == 'endif' and stack:
-            enabled = stack.pop()[0]
-        elif enabled:
-            scalar = re.fullmatch(r'(?:local\s+)?\$(\w+)\s*=\s*(.+)', line)
-            if scalar and scalar[1] not in flags:
-                key, value = scalar.groups()
-                if re.fullmatch(r'-?\d+(?:\.\d+)?', value):
-                    values[key] = float(value)
-                elif re.fullmatch(r'\$\w+', value) and value[1:] in values:
-                    values[key] = values[value[1:]]
-                elif line.startswith('local ') and layout and layout.get('1') == '99' and (
-                        dict(FORMAT.findall(value)) == layout and '||' not in value):
-                    values[key] = 1
-                else:
-                    result = condition(value, values, layout)
-                    if result is not None:
-                        values[key] = int(result)
-            alias = ALIAS.fullmatch(line)
-            if alias:
-                aliases[alias[1]] = aliases.get(alias[2], alias[2])
-            bind = BIND.fullmatch(line)
-            if bind:
-                slots[bind[1]] = aliases.get(bind[2], bind[2])
-            filtered = FILTER.fullmatch(line)
-            if filtered:
-                slots['diffuse'] = aliases.get(filtered[1], filtered[1])
-        draw = DRAW.fullmatch(line)
-        if draw:
-            yield draw[2] + ' ' + draw[1], slots.copy()
-
-
 def diffuse(mesh, root, slots, points, decoded):
     """Distinguish a colour atlas from a grayscale mask on the actual UVs."""
     choices = []
@@ -203,7 +133,7 @@ def diffuse(mesh, root, slots, points, decoded):
 
 def resolve(root, mesh, source, values, profile, slots, options=()):
     """Replace only proven bindings; retain the shared draw and UV reader."""
-    if not profile.flags or len(source) > 700_000:
+    if len(source) > 700_000:
         return set()
     signals = labels(source, profile.flags)
     decoded = {}
@@ -231,9 +161,13 @@ def resolve(root, mesh, source, values, profile, slots, options=()):
                 # A diffuse dHash filter is explicit evidence of the map role.
                 # Only allow the format check surrounding that filter.
                 layout = {slot: code for slot, code in FORMAT.findall(body) if code == '99'}
+        if not layout and not indirect:
+            continue
         context = rules.context(source, values)
         affected = False
-        for command, bound in draw_bindings(lines, context, profile.flags, layout):
+        result = evaluate.Evaluation(source, context, formats=layout, locked=profile.flags).run()
+        for draw in result.draws:
+            command, bound = draw.key, dict(draw.bindings)
             if command not in slots or slots[command][0] != comp:
                 continue
             if multi_pass:

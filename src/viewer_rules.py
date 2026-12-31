@@ -4,6 +4,7 @@ from collections import defaultdict
 
 import library
 import modelcover as cover
+from wuwa import ini, evaluate
 
 VAR = re.compile(r'\$(\w+)')
 TERM = r'!?\s*\$\w+(?:\s*(?:==|!=|>=|<=|>|<)\s*-?\d+(?:\.\d+)?)?'
@@ -34,21 +35,7 @@ def context(source, values):
 
 
 def guard(condition, values, scope):
-    if not condition:
-        return True
-    def resolve(match):
-        if match[1].lower() != scope:
-            return '$unknown_scope'
-        return '$' + match[2]
-    condition = re.sub(r'\$\\([\w\\]+)\\(\w+)', resolve, condition)
-    if not set(VAR.findall(condition)) <= values.keys():
-        return False
-    if not valid_expression(condition):
-        return False
-    # The static reader deliberately ignores live guards. In the viewer
-    # a numeric slot declared in the selected mesh is actually known.
-    return cover.enabled(condition.replace('$managed_slot_id', '$preview_slot'),
-                         dict(values, preview_slot=values.get('managed_slot_id')))
+    return not condition or bool(evaluate.expression(condition, values, scope))
 
 
 def valid_expression(expression):
@@ -69,31 +56,36 @@ def conditional_values(source):
 
 
 def dependencies(source):
-    """Trace only assignments referenced by actual draw or texture conditions."""
+    """Trace guards and scalar dependencies through reachable command lists."""
     used = set()
-    guards = []
     deps = defaultdict(set)
-    for raw in source.splitlines():
-        line = raw.partition(';')[0].strip()
-        if line.startswith('['):
-            guards.clear()
-        elif line.startswith('if '):
-            guards.append(set(VAR.findall(line)))
-        elif line.startswith(('else if ', 'elif ')) and guards:
-            guards[-1].update(VAR.findall(line))
-        elif line == 'endif' and guards:
-            guards.pop()
-        elif line.startswith(('drawindexed', 'ps-t', 'this =', 'resource\\rabbitfx\\diffuse',
-                              'run = customshader', 'run = commandlist\\siblingdhash')):
-            used.update(*guards)
-        elif line.startswith('$'):
-            match = ASSIGN.match(line)
-            if match:
-                key, expr = match.groups()
-                if valid_expression(expr):
-                    deps[key].update(VAR.findall(expr))
-    for name, test, _, _ in conditional_values(source):
-        deps[name].update(VAR.findall(test))
+    sections = ini.program(source)
+    seen = set()
+    pending = list(ini.own(source))
+    while pending:
+        section = pending.pop()
+        if section in seen:
+            continue
+        seen.add(section)
+        guards = []
+        for command in section.commands:
+            op, arg = command.op, command.arg
+            if op == 'if':
+                guards.append(set(VAR.findall(arg)))
+            elif op == 'elif' and guards:
+                guards[-1].update(VAR.findall(arg))
+            elif op == 'endif' and guards:
+                guards.pop()
+            elif op.startswith(('drawindexed', 'ps-t', 'this', 'resource\\rabbitfx\\diffuse', 'run')):
+                used.update(*guards)
+                if op == 'run':
+                    target = ini.lookup(sections, section, arg)
+                    if target:
+                        pending.append(target)
+            elif op.startswith(('$', 'local $')) and not section.name.startswith('key'):
+                name = op.split('$', 1)[1]
+                deps[name].update(VAR.findall(arg))
+                deps[name].update(*guards)
     direct = set(used)
     for _ in range(16):
         previous = len(used)
@@ -138,10 +130,9 @@ def variables(source, values, used, aliases=None, flags=None):
             expr = next(iter(expressions))
             if not set(VAR.findall(expr)) <= result.keys():
                 continue
-            if re.fullmatch(r'\$\w+', expr):
-                value = result[expr[1:]]
-            else:
-                value = int(cover.enabled(expr, result))
+            value = evaluate.expression(expr, result)
+            if value is None:
+                continue
             if result.get(key) != value:
                 result[key] = value
                 changed = True
@@ -183,58 +174,41 @@ def menu_values(path, source, values, used):
 
 
 def sibling_bindings(path, mesh, source, values):
-    """Resolve only explicitly referenced sibling dHash diffuse declarations.
-    This is a lookup of a named resource, not a command list interpreter."""
+    """Only explicit sibling dHash calls may resolve a named diffuse declaration."""
     if 'commandlist\\siblingdhash\\' not in source:
         return source
-    bindings = {}
-    for file in library.inis(path):
-        if file.stat().st_size > 5_000_000:
+    sections = ini.program(source)
+    calls = {c.arg for section in ini.own(source) for c in section.commands
+             if c.op == 'run' and c.arg.startswith('commandlist\\siblingdhash\\')}
+    replacements = {}
+    for section in sections:
+        if not section.scope.startswith('siblingdhash\\') or ini.qualified(section) not in calls:
             continue
-        text = library.read(file).lower()
-        scope = namespace(text)
-        if not scope.startswith('siblingdhash\\'):
-            continue
+        file = library.P(section.file)
+        text = ini.Source('', sections, section.file)
         local = context(text, local_values(text, values))
-        filters = cover.srgb_filters(text)
-        for match in re.finditer(r'(?m)^[ \t]*\[(commandlistsiblingdhash_\w+)\][^\n]*\n([\s\S]*?)(?=^[ \t]*\[|\Z)', text):
-            section, body = match.groups()
-            qualified = 'commandlist\\' + scope + '\\' + section[len('commandlist'):]
-            stack = []
-            result = []
-            for raw in body.splitlines():
-                line = raw.partition(';')[0].strip()
-                if line.startswith('if '):
-                    stack.append(guard(line[3:], local, scope))
-                elif line.startswith(('elif ', 'else if ')) and stack:
-                    stack[-1] = not stack[-1] and guard(line.split(' ', 1)[1].removeprefix('if '), local, scope)
-                elif line == 'else' and stack:
-                    stack[-1] = not stack[-1]
-                elif line == 'endif' and stack:
-                    stack.pop()
-                elif all(stack):
-                    bind = re.fullmatch(r'ps-t\[(filter\w+)\]\s*=\s*(?:ref\s+)?(resource\w+)', line)
-                    if bind and (bind[1] in filters or re.match(r'filter(?:_c\d+)?_d_', bind[1])):
-                        result.append(bind[2])
-            if len(set(result)) == 1:
-                bindings[qualified] = (file, text, result[0])
-    if not bindings:
-        return source
-    catalog = cover.asset_catalog(path)
-    resources = {}
-    def replace(match):
-        name = match[1]
-        if name not in bindings:
-            return match[0]
-        file, text, resource = bindings[name]
-        if file not in resources:
-            resources[file] = cover.resources(text, catalog, file.parent.relative_to(path))
-        item = resources[file].get(resource)
+        result = evaluate.Evaluation(text, local)
+        result.slots, result.aliases, result.bindings = {}, {}, {}
+        result.component = None
+        result.initial = {}
+        result.execute(section, (), (), 1.0)
+        names = {v for k, v in result.bindings.items() if k == 'diffuse' or k in result.filters}
+        if len(names) != 1:
+            continue
+        resource = names.pop()
+        entries = cover.resources(text, cover.asset_catalog(path), file.parent.relative_to(path))
+        item = entries.get(resource)
         if not item or item[0].suffix.lower() != '.dds':
-            return match[0]
-        alias = 'resource\\' + name[len('commandlist\\'):] + '\\' + resource
+            continue
+        alias = 'resource\\' + section.scope + '\\' + resource[8:]
         mesh.refs[alias] = item[0]
         if item[0] not in mesh.images:
             mesh.images.append(item[0])
-        return 'ps-t[filter_d_sibling] = ref ' + alias
-    return re.sub(r'(?m)^[ \t]*run\s*=\s*(commandlist\\siblingdhash\\[\w\\]+)[ \t]*\r?$', replace, source)
+        replacements[ini.qualified(section)] = alias
+    if not replacements:
+        return source
+    linked = tuple(ini.Section(s.file, s.scope, s.name, tuple(
+        ini.Command(c.line, 'resource\\rabbitfx\\diffuse', replacements[c.arg])
+        if c.op == 'run' and c.arg in replacements else c for c in s.commands))
+        for s in sections)
+    return ini.Source(source, linked, getattr(source, 'file', ''))
