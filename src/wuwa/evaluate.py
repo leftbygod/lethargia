@@ -134,6 +134,8 @@ def filters(source):
 
 
 def bind(target, key, value):
+    if key == 'diffuse':
+        target.pop('lookup', None)
     target.pop(key, None)
     if value and value != 'null':
         target[key] = value
@@ -390,7 +392,11 @@ class Evaluation:
         (self.slots, self.bindings, self.aliases, self.values,
          self.initial, self.initial_bindings, self.refs, self.overrides) = saved
         if len(candidates) == 1:
-            bind(self.bindings, 'diffuse', candidates.pop())
+            resource = candidates.pop()
+            bind(self.bindings, 'diffuse', resource)
+            # Provenance travels with this binding through save/restore and
+            # is cleared by any subsequent diffuse assignment.
+            bind(self.bindings, 'lookup', resource)
         else:
             self.diagnostics.add('ambiguous lookup: ' + target.name)
 

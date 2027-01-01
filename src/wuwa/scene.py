@@ -214,7 +214,7 @@ def linked_parts(path, options, primary, source, values):
 
 
 def attach_linked(path, linked, state, paired, folder, commands,
-                  parts, materials, opacity, controls, plan):
+                  parts, materials, opacity, controls, plan, issues):
     """Join verified draw ranges with separate index and material namespaces."""
     for child, text, local in linked:
         scope = rules.namespace(text) or child.relative_to(path).as_posix()
@@ -270,6 +270,8 @@ def attach_linked(path, linked, state, paired, folder, commands,
                 stream.write((child / name).read_bytes())
         with (folder / 'Index.buf').open('ab') as stream:
             array.array('I', (index + vertices for index in indices)).tofile(stream)
+        child_issues = surface_diagnostics(text, child, slots, rendered, extra)
+        issues.update({(start + base, count): issue for (start, count), issue in child_issues.items()})
         for line in rendered.splitlines():
             start, count, material = map(int, line.split()[:3])
             key = f'{start} {count}'
@@ -445,15 +447,15 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                         for component, bound in slots.values():
                             if component in current.materials and current.materials[component] in bound.values():
                                 bound['diffuse'] = current.materials[component]
-                    if not current.flags and not current.materials and candidates.get(ident):
-                        extras[ident].extend(bindings.shared_atlases(
-                            path, mesh, source, slots, candidates[ident]))
+                    shared = {}
+                    if not current.materials and candidates.get(ident):
+                        shared = bindings.shared_atlases(path, mesh, source, slots, candidates[ident], active, bool(current.flags))
                     if plan and dependencies:
                         plan['material_inputs'] = {k: selected[k] for k in control_keys & dependencies}
                     if plan and result.overrides:
                         plan['overrides'] = {key: sorted(names) for key, names in result.overrides.items()}
                 commands = color_inputs(path, mesh, source, body, slots, selected, materials,
-                                              extras=extras.get(cover.component_id(source), ()),
+                                              extras=extras.get(cover.component_id(source), ()), shared_maps=shared,
                                               active=result.refs, visible=active, evaluation=result) if colored else None
                 if not commands:
                     colored = False
@@ -462,6 +464,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                     skipped = True
                 parts = {tuple(map(int, key.split())): component
                          for key, (component, _) in slots.items()}
+                issues = surface_diagnostics(source, mesh, slots, commands, materials) if colored else {}
                 buffers = mesh
                 try:
                     if colored and linked:
@@ -472,7 +475,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                             plan['files'] = []
                         buffers, commands = attach_linked(
                             path, linked, state or {}, buffers, folder,
-                            commands, parts, materials, opacity, controls, plan)
+                            commands, parts, materials, opacity, controls, plan, issues)
                     if not live:
                         plan = None
                     masks = {}
@@ -490,7 +493,6 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                                     light.stem.lower() == diffuse.stem[:-2].lower() + '_l'):
                                 masks.setdefault(material, {})[start] = light
                                 break
-                    issues = surface_diagnostics(source, mesh, slots, commands, materials) if colored else {}
                     yield Scene(buffers, commands, parts, materials, colored,
                                 opacity, masks, controls, skipped, plan, mesh.parent,
                                 count_forms, current.partial, original,

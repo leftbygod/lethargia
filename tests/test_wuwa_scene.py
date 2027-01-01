@@ -16,6 +16,48 @@ from wuwa import ini, evaluate
 
 
 class SceneTests(unittest.TestCase):
+    def test_relocated_color_requires_a_matching_active_bundle(self):
+        from wuwa.materials import relocated_color
+        from test_render_layout import dds
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            refs = {}
+            for name in ('red', 'blue', 'vector', 'params'):
+                data = dds(0xcba5)
+                if name in ('vector', 'params'):
+                    struct.pack_into('<I', data, 128, 71)
+                refs[name] = root / (name + '.dds')
+                refs[name].write_bytes(data)
+            layout = {'3': {'red', 'blue'}, '0': {'vector'}, '2': {'params'}}
+            slots = {'12': 'vector', '14': 'params', '6': 'blue'}
+            self.assertEqual(relocated_color(layout, slots, refs, root), refs['blue'])
+            self.assertIsNone(relocated_color(layout, {'6': 'blue'}, refs, root))
+            slots['7'] = 'red'
+            self.assertIsNone(relocated_color(layout, slots, refs, root))
+            del slots['6']
+            self.assertEqual(relocated_color(layout, slots, refs, root), refs['red'])
+
+    def test_uv_proof_preserves_winding_and_triangle_multiplicity(self):
+        from viewer_bindings import uv_triangles
+        a,b,c = b'aaaa', b'bbbb', b'cccc'
+        target = uv_triangles(a+b+c)
+        self.assertEqual(target, uv_triangles(c+a+b))
+        self.assertNotEqual(target, uv_triangles(b+a+c))
+        self.assertFalse(uv_triangles((a+b+c)*2) <= target)
+        self.assertFalse(uv_triangles(a+b))
+
+    def test_split_ranges_require_complete_native_interval(self):
+        from viewer_bindings import whole_draw
+        self.assertEqual(whole_draw(['9 6', '3 6'], ('3','12')), '3 12')
+        self.assertIsNone(whole_draw(['3 3', '9 6'], ('3','12')))
+        self.assertIsNone(whole_draw(['3 9', '9 6'], ('3','12')))
+        self.assertIsNone(whole_draw(['3 6', '9 6'], ('0','12')))
+
+    def test_lookup_provenance_expires_on_rebind(self):
+        bindings = {'diffuse': 'other', 'lookup': 'other'}
+        evaluate.bind(bindings, 'diffuse', 'local')
+        self.assertEqual(bindings, {'diffuse': 'local'})
+
     def test_active_surface_alias_wins_over_other_native_filter(self):
         from wuwa.scene import scenes
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,9 +488,11 @@ drawindexed = 3, 0, 0
             mod = root / 'mod'
             source = next(mod.rglob('starter.ini'))
             source.write_text(source.read_text().replace('ps-t3 = ref ResourceA',
-                              r'run = CommandList\SiblingDHash\Color\SiblingDHash_Tint'))
+                              'hash = 12345678\n' + r'run = CommandList\SiblingDHash\Color\SiblingDHash_Tint'))
             (source.parent / 'lookup.ini').write_text(r"""
 namespace = SiblingDHash\Color
+[TextureOverrideComponent42]
+hash = 87654321
 [CommandListSiblingDHash_Tint]
 ps-t[Filter_C0_D_12345678] = ref ResourceColor
 drawindexed = 3, 0, 0
@@ -459,7 +503,19 @@ filename = Textures/Two.dds
             linked = viewer_rules.sibling_bindings(mod, mesh, text, {})
             result = evaluate.Evaluation(linked, {}).run()
             self.assertEqual(len(result.draws), 2)
-            self.assertEqual(mesh.refs[dict(result.draws[0].bindings)['diffuse']].name, 'Two.dds')
+            bindings = dict(result.draws[0].bindings)
+            self.assertEqual(mesh.refs[bindings['diffuse']].name, 'Two.dds')
+            self.assertEqual(bindings['lookup'], bindings['diffuse'])
+            self.assertNotIn('lookup', dict(result.draws[1].bindings))
+            from wuwa.materials import foreign_filters
+            from wuwa.scene import scenes
+            self.assertIn(bindings['diffuse'], foreign_filters(linked))
+            with patch.object(library, 'WU', root):
+                for live in (False, True):
+                    with contextlib.closing(scenes(mod, live=live)) as models:
+                        scene = next(models)
+                        material = int(scene.commands.splitlines()[0].split()[2])
+                        self.assertEqual(scene.materials[material][0].name, 'Two.dds')
 
     def test_multiple_buffer_sets_and_signed_base_vertex(self):
         from wuwa.scene import scenes

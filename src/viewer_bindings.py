@@ -1,8 +1,9 @@
 """Resolve authored material passes for the viewer without running mod commands."""
 import array
 import hashlib
+from functools import lru_cache
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import library
 import modelcover as cover
@@ -142,6 +143,8 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None,
             result = evaluate.Evaluation(source, context, formats=layout, locked=locked).run()
         else:
             result = evaluation
+        sheets = defaultdict(set)
+        pending = []
         for draw in result.draws:
             command = ranges.get(draw.origin) if ranges is not None else draw.key
             bound = dict(draw.bindings)
@@ -152,6 +155,12 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None,
                     samples = {}
                     cover.geometry_samples(mesh, slots, samples)
                 name = diffuse(mesh, root, bound, samples.get(command), decoded)
+                sheet = tuple(bound.get(str(i)) for i in range(4))
+                if all(sheet):
+                    if name:
+                        sheets[sheet].add(name)
+                    else:
+                        pending.append((command, sheet, bound))
             else:
                 # A draw can install native filters for other forms at the
                 # same time as the active surface receives its own alias.
@@ -168,6 +177,11 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None,
             else:
                 continue
             affected = True
+        # A small grayscale island can be part of a coloured sheet. Require
+        # an identical active bundle and an unambiguous sibling draw.
+        for command, sheet, bound in pending:
+            if len(sheets[sheet]) == 1:
+                slots[command] = comp, dict(bound, diffuse=next(iter(sheets[sheet])))
         if affected and multi_pass:
             dependencies.update(binding_inputs(operations, profile))
     if signals:
@@ -252,28 +266,115 @@ def referenced_extras(source, mesh, candidates):
     return missing
 
 
-def shared_atlases(root, mesh, source, slots, candidates):
-    """For omitted maps, require independent agreement on the native dHash,
-    actual DDS bytes and the indexed UVs of the same game object."""
+def uv_triangles(data):
+    # Vertex rotation preserves winding. Count repeated triangles so that
+    # a subset of a draw cannot claim an unrelated UV island.
+    if not data or len(data) % 12:
+        return Counter()
+    return Counter(min(t, t[4:]+t[:4], t[8:]+t[:8])
+                   for i in range(0, len(data), 12) for t in (data[i:i+12],))
+
+
+def color_hashes(source):
+    return {s.fields['match_dhash'] for s in ini.own(source)
+            if s.name.startswith('filter') and s.fields.get('match_format','').endswith('_srgb')
+            and re.fullmatch('[a-f0-9]{16}', s.fields.get('match_dhash',''))}
+
+
+@lru_cache(maxsize=256)
+def texture_digest(path, size, stamp):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').digest()
+
+
+def fingerprint(path):
+    info = path.stat()
+    return texture_digest(path, info.st_size, info.st_mtime_ns)
+
+
+def same_file_content(a, b):
+    if a.stat().st_size != b.stat().st_size:
+        return False
+    return fingerprint(a) == fingerprint(b)
+
+
+def matching_sheet(mesh, source, other, text):
+    """Corroborate a donor with another byte-identical local colour atlas
+    assigned by the same native filter in both packages."""
+    def sheets(obj, program):
+        sections = ini.own(program)
+        filters = color_hashes(program)
+        hashes = {s.name: s.fields.get('match_dhash') for s in sections}
+        for section in sections:
+            for cmd in section.commands:
+                if not cmd.op.startswith('ps-t[filter'):
+                    continue
+                digest = hashes.get(cmd.op[5:-1])
+                path = obj.refs.get(cmd.arg.removeprefix('ref '))
+                if digest in filters and path and path.parent == obj.parent / 'Textures':
+                    yield digest, path
+    donor = defaultdict(set)
+    for digest, path in sheets(other, text):
+        donor[digest].add(path)
+    for digest, path in sheets(mesh, source):
+        if digest not in donor:
+            continue
+        record = cover.dds_record(path, mesh.parent)
+        if record and min(record[:2]) >= 1024:
+            if any(same_file_content(path, p) for p in donor[digest]):
+                return True
+    return False
+
+
+def whole_draw(keys, native):
+    """Join split draws only if they tile the native index interval exactly."""
+    if len(keys) == 1:
+        return keys[0]
+    if not native:
+        return
+    first, count = map(int, native)
+    cursor = first
+    for start, size in sorted(tuple(map(int, key.split())) for key in keys):
+        if start != cursor or size <= 0:
+            return
+        cursor += size
+    if cursor == first + count:
+        return f'{first} {count}'
+
+
+def shared_atlases(root, mesh, source, slots, candidates, visible=None, profiles=False):
+    """Require matching object layout, native filter evidence and triangle UVs."""
     if not candidates or not isinstance(mesh, cover.MeshFiles):
-        return []
+        return {}
     ident = cover.component_id(source)
     guid = rules.local_values(source, {}).get('object_guid')
     if not ident or guid is None:
-        return []
+        return {}
     ranges = defaultdict(list)
     for key, (component, bound) in slots.items():
-        if not bound and component is not None:
+        if not bound and component is not None and (visible is None or key in visible):
             ranges[component].append(key)
-    missing = {c: keys[0] for c, keys in ranges.items() if len(keys) == 1}
-    if not missing:
-        return []
     from viewer_forms import object_layout
     layout = object_layout(source)
     if not layout:
-        return []
+        return {}
+    missing = {c: key for c, keys in ranges.items() if (key := whole_draw(keys, layout[2].get(c)))}
+    from wuwa.materials import descriptor
+    native_filters = color_hashes(source)
+    local = {p.name.lower(): p for p in mesh.images if p.parent == mesh.parent / 'Textures'
+             and len(descriptor(p)) > 1 and set(descriptor(p)) & ranges.keys()}
+    multiple = {comp: keys for comp, keys in ranges.items() if 1 < len(keys) <= 64
+                and any(comp in descriptor(path) for path in local.values())}
+    if not missing and not multiple:
+        return {}
     files = set(candidates)
     groups = defaultdict(list)
+    donors = {}
+    local_matches = defaultdict(set)
+    @lru_cache(maxsize=16)
+    def target_uv(command):
+        return indexed_uv(mesh, command)
+
     for sibling in library.dirs(root.parent)[:32]:
         if sibling == root or not any(f.is_relative_to(sibling) for f in files):
             continue
@@ -287,6 +388,29 @@ def shared_atlases(root, mesh, source, slots, candidates):
                 filters = {s.name: s.fields for s in ini.own(text) if s.name.startswith('filter')}
                 draws = {}
                 cover.draw_batches(text, rules.local_values(text, values), draws)
+                hashes = color_hashes(text)
+                related = len(native_filters & hashes) >= 2
+                if related:
+                    donors[other] = text
+                if related and local and (multiple or missing.keys() - {comp for comp,_ in draws.values()}):
+                    catalog = {}
+                    cover.batches(text, rules.local_values(text,values), catalog, all_ranges=True)
+                    for key,(comp,bound) in catalog.items():
+                        if comp not in multiple and comp not in missing:
+                            continue
+                        for slot, name in bound.items():
+                            donor = other.refs.get(name)
+                            own = local.get(donor.name.lower()) if donor else None
+                            fields = filters.get(slot, {})
+                            if (not own or comp not in descriptor(own)
+                                    or fields.get('match_dhash') not in hashes):
+                                continue
+                            for command in ranges[comp]:
+                                if key.split()[1] != command.split()[1]:
+                                    continue
+                                uv = indexed_uv(other, key)
+                                if uv and uv == target_uv(command) and same_file_content(own, donor):
+                                    local_matches[command].add(own)
                 for command, (comp, bound) in draws.items():
                     if comp not in missing:
                         continue
@@ -299,30 +423,58 @@ def shared_atlases(root, mesh, source, slots, candidates):
                         fields = filters.get(slot, {})
                         digest = fields.get('match_dhash', '')
                         if fields.get('match_format', '').endswith('_srgb') and re.fullmatch(r'[a-f0-9]{16}', digest):
-                            groups[comp, digest].append((sibling, other, command, path))
+                            groups[comp, digest].append((sibling, other, command, path, related))
         except (OSError, ValueError):
             continue
     verified = defaultdict(list)
+    for comp, keys in ranges.items():
+        matches = local_matches[keys[0]]
+        if len(matches)==1 and all(local_matches[key]==matches for key in keys):
+            path = next(iter(matches))
+            if cover.dds_record(path, root):
+                verified[comp].append(path)
+    exact = defaultdict(dict)
     for (comp, native), group in groups.items():
-        target = indexed_uv(mesh, missing[comp])
+        target = target_uv(missing[comp])
         if not target:
             continue
         identical = defaultdict(dict)
-        for sibling, other, command, path in group:
+        triangles = None
+        for sibling, other, command, path, related in group:
             data = indexed_uv(other, command)
             # A self-describing face atlas carries the native filter dHash.
             # Require identical ordered UVs, not just overlapping samples.
-            if (data == target and path.stem.lower().endswith(' d='+native)
+            if (not profiles and data == target and path.stem.lower().endswith(' d='+native)
                     and re.fullmatch(r'c='+comp+r' f=bc[137]_unorm_srgb t=[0-9a-f]{8} d=[0-9a-f]{16}',path.stem.lower())):
                 record = cover.dds_record(path, sibling)
                 if record and cover.classify_map(cover.decode_map(path, record, 64)) == 'face':
                     verified[comp].append(path)
-            if data != target:
+            if not data or len(data) < len(target):
                 continue
-            with path.open('rb') as stream:
-                digest = hashlib.file_digest(stream, 'sha256').digest()
-            identical[digest][sibling] = path
+            if data != target:
+                if triangles is None:
+                    triangles = uv_triangles(target)
+                if not triangles or not triangles <= uv_triangles(data):
+                    continue
+            if (related and len(data) == len(target) and descriptor(path) == [comp]
+                    and min(cover.dds_record(path, sibling)[:2]) >= 1024):
+                exact[comp][path] = other
+            own = local.get(path.name.lower())
+            if (own and comp in descriptor(own) and data == target and related
+                    and same_file_content(own, path)):
+                verified[comp].append(own)
+            if not profiles and len(group)>1:
+                identical[fingerprint(path)][sibling] = path
         for copies in identical.values():
-            if len(copies) >= 2:
+            if not profiles and len(copies) >= 2:
                 verified[comp].append(min(copies.values(), key=lambda p: len(p.name)))
-    return [paths[0] for paths in verified.values() if len(set(paths)) == 1]
+    for comp, paths in exact.items():
+        # A specific atlas from a matching object must not be displaced
+        # by a small, identical lookup shared by several recolours.
+        if len(paths) == 1 and not verified.get(comp):
+            verified[comp] = list(paths)
+        elif len(paths) > 1 and verified.get(comp) and all(
+                min(cover.dds_record(p, cover.WU)[:2]) <= 512 for p in verified[comp]):
+            verified[comp] = [p for p, other in paths.items()
+                              if matching_sheet(mesh, source, other, donors[other])]
+    return {comp: paths[0] for comp, paths in verified.items() if len(set(paths)) == 1}
