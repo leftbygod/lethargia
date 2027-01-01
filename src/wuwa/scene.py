@@ -27,6 +27,30 @@ def buffer_signature(result):
     return {d.key: list(map(list, d.buffers)) for d in result.draws}
 
 
+def companion_names(root, mesh, source, result):
+    # A companion INI may reuse the main document's identifiers for
+    # different images. Resolve by its own declaration in the safe catalog.
+    files = {path.relative_to(root): path for path in mesh.images if path.is_relative_to(root)}
+    relative = Path(source.file).parent.relative_to(root)
+    names = {}
+    aliases = {path: name for name, path in mesh.refs.items()}
+    for section in ini.own(source):
+        if section.name not in result.refs or 'filename' not in section.fields:
+            continue
+        path = resources.asset_lookup(files, relative, section.fields['filename'])
+        if mesh.refs.get(section.name) == path:
+            continue
+        if path is None:
+            result.diagnostics.add('unresolved companion resource: ' + section.name)
+            names[section.name] = 'unresolved:' + section.name
+        else:
+            if path not in aliases:
+                aliases[path] = 'companion:' + str(path.relative_to(root))
+                mesh.refs[aliases[path]] = path
+            names[section.name] = aliases[path]
+    return names
+
+
 def manifest(source, values, controls, slots, opacity, active):
     if len(source) > 700_000:
         return None
@@ -39,6 +63,7 @@ def manifest(source, values, controls, slots, opacity, active):
     result = evaluate.Evaluation(source, rules.context(source, values), locked=locked).run()
     return dict(program=program, values=inputs, used=sorted(used), refs=sorted(result.refs),
                 overrides={key: sorted(names) for key, names in result.overrides.items()},
+                channels={d.key: list(d.channels) for d in result.draws if d.channels},
                 buffers=buffer_signature(result),
                 slots={cmd: binding_id(slots, cmd, opacity) for cmd in slots},
                 active=sorted(active))
@@ -69,6 +94,8 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
     refs = set()
     result = evaluate.Evaluation(source, rules.context(source, values), locked=flags).run()
     evaluate.project(result, slots, refs, opacity)
+    if plan.get('channels', {}) != {d.key: list(d.channels) for d in result.draws if d.channels}:
+        return
     if sorted(refs) != plan['refs']:
         return
     if plan.get('overrides', {}) != {key: sorted(names) for key, names in result.overrides.items()}:
@@ -364,8 +391,11 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                     continue
                 context = rules.context(secondary, rules.local_values(secondary, selected))
                 overrides = evaluate.Evaluation(secondary, context).run()
-                result.refs.update(overrides.refs)
+                aliases = companion_names(path, mesh, secondary, overrides)
+                result.diagnostics.update(overrides.diagnostics)
+                result.refs.update(aliases.get(name, name) for name in overrides.refs)
                 for digest, names in overrides.overrides.items():
+                    names = frozenset(aliases.get(name, name) for name in names)
                     result.overrides[digest] = result.overrides.get(digest, frozenset()) | names
             original = tuple(result.draws)
             # With every part switched off, keep a checked geometry catalog

@@ -121,6 +121,7 @@ class Draw:
     opacity: float
     buffers: tuple
     color_slot: str | None = None
+    channels: tuple = ()
 
     @property
     def key(self):
@@ -361,8 +362,9 @@ class Evaluation:
                     count, start, base = map(int, match.groups())
                     buffers = tuple((k, self.slots[k]) for k in ('ib', 'vb0', 'vb2')
                                     if k in self.slots and self.slots[k] is not PRESENT)
+                    channels = tuple(v for k,v in self.slots.items() if k.startswith('channel:'))
                     self.draws.append(Draw(origin, self.component, start, count, base,
-                                           tuple(self.bindings.items()), opacity, buffers, self.color_slot))
+                                           tuple(self.bindings.items()), opacity, buffers, self.color_slot, channels))
             elif op.startswith(('$', 'local $')):
                 key = ini.variable(op.split('$', 1)[1], section.scope, self.scope)
                 if key not in self.locked:
@@ -465,6 +467,11 @@ class Evaluation:
                         digest and not fields.get('match_format')):
                     key = declaration.name if declaration.file == self.roots[0].file else ini.qualified(declaration)
                     bind(self.bindings, key, value if isinstance(value, str) else None)
+                elif digest and fields.get('match_format', '').endswith('_unorm'):
+                    # Keep non-colour channels out of the diffuse candidates.
+                    # They follow snapshot/restore and the selected pass.
+                    bind(self.slots, 'channel:' + ini.qualified(declaration),
+                         value if isinstance(value, str) else None)
             return
         if re.fullmatch(r'ps-t\d+', op):
             bind(self.slots, op, value)

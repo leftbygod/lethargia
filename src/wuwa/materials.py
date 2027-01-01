@@ -93,16 +93,42 @@ def component_maps(source, mesh, active, slots, visible, evaluation):
         if len(sizes)>1 and sizes[0][0] >= 2*sizes[1][0]:
             confirmed.add(sizes[0][1])
     linked = {mesh.refs[k] for k in active if k in mesh.refs}
-    filtered = set()
-    for key, (_, bound) in slots.items():
+    # A filter assigned on one draw does not bind every component in
+    # the export label. Only propagate a whole, independently described
+    # atlas set, never a lone colour resource.
+    channels = {}
+    if evaluation:
+        for draw in evaluation.draws:
+            channels.setdefault(draw.key, draw.channels)
+    filtered = defaultdict(set)
+    for key, (owner, bound) in slots.items():
         if visible is not None and key not in visible:
             continue
         atlases = {mesh.refs[name] for slot, name in bound.items()
                    if slot.startswith('filter') and name in mesh.refs}
         if bound.get('diffuse') in mesh.refs:
-            filtered.add(mesh.refs[bound['diffuse']])
-        if len(atlases) == 1:
-            filtered.update(atlases)
+            atlases = {mesh.refs[bound['diffuse']]}
+        if len(atlases) != 1:
+            continue
+        atlas = atlases.pop()
+        parts = descriptor(atlas)
+        if owner not in parts:
+            continue
+        # A second range of the same mesh can reuse its own active map.
+        filtered[atlas].add(owner)
+        if len(parts) == 1:
+            continue
+        for name in channels.get(key, ()):
+            channel = mesh.refs.get(name)
+            if not channel or channel == atlas or descriptor(channel) != parts:
+                continue
+            if channel.parent != atlas.parent or channel.parent != mesh.parent / 'Textures':
+                continue
+            color = cover.dds_record(atlas, mesh.parent)
+            data = cover.dds_record(channel, mesh.parent, True)
+            if color and data and color[:2] == data[:2]:
+                filtered[atlas].update(parts)
+                break
     candidates = defaultdict(dict)
     unused = []
     for path in mesh.images:
@@ -122,6 +148,8 @@ def component_maps(source, mesh, active, slots, visible, evaluation):
         if path in linked and path not in confirmed and path not in filtered:
             continue
         for component in parts:
+            if path in filtered and component not in filtered[path]:
+                continue
             candidates[component][path] = len(parts), path in confirmed
     # A complete, active replacement sheet can span the remaining body
     # ranges of this object. A filename by itself is not a binding.

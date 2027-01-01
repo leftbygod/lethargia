@@ -53,6 +53,79 @@ class SceneTests(unittest.TestCase):
         self.assertIsNone(whole_draw(['3 9', '9 6'], ('3','12')))
         self.assertIsNone(whole_draw(['3 6', '9 6'], ('0','12')))
 
+    def test_atlas_scope_follows_active_filter_pair(self):
+        from wuwa.materials import component_maps
+        from types import SimpleNamespace
+        from test_render_layout import dds
+        text = """
+[TextureOverrideComponent12]
+run = CommandListApply
+drawindexed = 6, 0, 0
+[TextureOverrideComponent31]
+drawindexed = 6, 6, 0
+[CommandListApply]
+ps-t[FilterPaint] = ResourcePaint
+run = snapshotinitialtextures
+if $enabled
+    ps-t[FilterChannel] = ResourceChannel
+endif
+if $restore
+    run = restoreinitialtextures
+endif
+[FilterPaint]
+match_format = BC7_UNORM_SRGB
+match_dhash = 1212121212121212
+[FilterChannel]
+match_format = R8_UNORM
+match_dhash = 3434343434343434
+[ResourcePaint]
+filename = Textures/Components-12-31 t=12121212.dds
+[ResourceChannel]
+filename = Textures/Components-12-31 t=34343434.dds
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / 'Textures').mkdir()
+            refs = {s.name: root / s.fields['filename'] for s in ini.own(text)
+                    if 'filename' in s.fields}
+            for p in refs.values():
+                p.write_bytes(dds(0x3498))
+            mesh = SimpleNamespace(parent=root, refs=refs, images=list(refs.values()))
+            for enabled, restore, expected in [(0,0,False), (1,0,True), (1,1,False)]:
+                result = evaluate.Evaluation(text, {'enabled':enabled, 'restore':restore}).run()
+                slots = {}
+                evaluate.project(result, slots)
+                self.assertEqual(slots['0 6'][1], {'filterpaint':'resourcepaint'})
+                self.assertEqual(slots['6 6'][1], {})
+                maps, _, _ = component_maps(text, mesh, result.refs, slots, None, result)
+                self.assertIn(refs['resourcepaint'], maps['12'])
+                self.assertEqual(refs['resourcepaint'] in maps.get('31', {}), expected)
+                hidden, _, _ = component_maps(text, mesh, result.refs, slots, {'6 6'}, result)
+                self.assertNotIn('31', hidden)
+
+    def test_companion_override_uses_declaring_file(self):
+        from types import SimpleNamespace
+        from wuwa.scene import companion_names
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            refs = {'resourcepaint': root / 'a.dds', 'resourceother': root / 'b.dds'}
+            mesh = SimpleNamespace(images=[*refs.values(), root / 'c.dds'], refs=refs)
+            for filename, expected in [('b.dds', 'resourceother'), ('c.dds', 'companion:c.dds'),
+                                       ('missing.dds', 'unresolved:resourcepaint')]:
+                _, source = ini.link([(root / 'extra.ini', f"""
+[ResourcePaint]
+filename = {filename}
+[TextureOverridePaint]
+hash = 12345678
+this = ResourcePaint
+""")])[0]
+                result = evaluate.Evaluation(source, {}).run()
+                aliases = companion_names(root, mesh, source, result)
+                self.assertEqual(aliases['resourcepaint'], expected)
+                if filename != 'missing.dds':
+                    self.assertEqual(mesh.refs[expected], root / filename)
+                self.assertEqual(mesh.refs['resourcepaint'], root / 'a.dds')
+
     def test_lookup_provenance_expires_on_rebind(self):
         bindings = {'diffuse': 'other', 'lookup': 'other'}
         evaluate.bind(bindings, 'diffuse', 'local')
