@@ -35,8 +35,10 @@ def manifest(source, values, controls, slots, opacity, active):
         return None
     used = rules.dependencies(source)[1]
     inputs = dict(values)
-    result = evaluate.Evaluation(source, rules.context(source, values)).run()
+    locked = {key for control in controls for key in control['key'].split(',')}
+    result = evaluate.Evaluation(source, rules.context(source, values), locked=locked).run()
     return dict(program=program, values=inputs, used=sorted(used), refs=sorted(result.refs),
+                overrides={key: sorted(names) for key, names in result.overrides.items()},
                 buffers=buffer_signature(result),
                 slots={cmd: binding_id(slots, cmd, opacity) for cmd in slots},
                 active=sorted(active))
@@ -68,6 +70,8 @@ def evaluate_plan(plan, controls, state, resident, offset=0):
     result = evaluate.Evaluation(source, rules.context(source, values), locked=flags).run()
     evaluate.project(result, slots, refs, opacity)
     if sorted(refs) != plan['refs']:
+        return
+    if plan.get('overrides', {}) != {key: sorted(names) for key, names in result.overrides.items()}:
         return
     if any(d.base or (d.key in plan['buffers'] and plan['buffers'][d.key] != list(map(list, d.buffers)))
            for d in result.draws):
@@ -240,7 +244,8 @@ def attach_linked(path, linked, state, paired, folder, commands,
             continue
         extra = {}
         rendered = color_inputs(path, child, text, '\n'.join(slots), slots, local, extra,
-                                first=max(materials, default=0), active=result.refs, visible=active)
+                                first=max(materials, default=0), active=result.refs, visible=active,
+                                evaluation=result)
         if not rendered:
             continue
         child_plan = manifest(text, local, child_controls, slots, fades, active)
@@ -349,12 +354,17 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
             # object's resources with standalone this overrides.
             for file in {s.file for s in ini.program(source) if s.file != source.file
                          and Path(s.file).parent == Path(source.file).parent
-                         and s.name.startswith('textureoverride') and 'this' in s.fields}:
+                         and s.name.startswith('textureoverride') and any(
+                             c.op == 'this' for c, _ in ini.guarded(source, s))}:
                 secondary = ini.Source('', ini.program(source), file)
-                if ini.components(secondary):
+                if ini.components(secondary) or (rules.namespace(secondary) and
+                                                 rules.namespace(secondary) != rules.namespace(source)):
                     continue
                 context = rules.context(secondary, rules.local_values(secondary, selected))
-                result.refs.update(evaluate.Evaluation(secondary, context).run().refs)
+                overrides = evaluate.Evaluation(secondary, context).run()
+                result.refs.update(overrides.refs)
+                for digest, names in overrides.overrides.items():
+                    result.overrides[digest] = result.overrides.get(digest, frozenset()) | names
             original = tuple(result.draws)
             # With every part switched off, keep a checked geometry catalog
             # for the camera and controls, but leave the active set empty.
@@ -429,7 +439,7 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                 materials = {}
                 if colored:
                     dependencies = bindings.resolve(path, mesh, source, selected, current, slots, options,
-                                                    {draw.origin: draw.key for draw in result.draws})
+                                                    {draw.origin: draw.key for draw in result.draws}, result)
                     ident = cover.component_id(source)
                     if current.materials:
                         for component, bound in slots.values():
@@ -440,9 +450,11 @@ def scenes(path, state=None, live=False, form=0, inputs=None, color=True):
                             path, mesh, source, slots, candidates[ident]))
                     if plan and dependencies:
                         plan['material_inputs'] = {k: selected[k] for k in control_keys & dependencies}
+                    if plan and result.overrides:
+                        plan['overrides'] = {key: sorted(names) for key, names in result.overrides.items()}
                 commands = color_inputs(path, mesh, source, body, slots, selected, materials,
                                               extras=extras.get(cover.component_id(source), ()),
-                                              active=result.refs, visible=active) if colored else None
+                                              active=result.refs, visible=active, evaluation=result) if colored else None
                 if not commands:
                     colored = False
                     commands = body

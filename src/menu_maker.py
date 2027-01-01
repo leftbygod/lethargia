@@ -20,6 +20,8 @@ def cycles(p,preview=False,unsupported=None,comments=None,source=None):
    continue
   scope=next((section.scope for section in sections if section.scope),'')
   declared={key for key,_ in ini.declarations(s)}
+  if preview:
+   declared.update(key for key,_ in ini.preview_initializers(s))
   qualified.update(ini.variable(key,scope,'') for key in declared if scope or key.startswith('\\'))
   valid.append((f,sections,scope,declared))
  for f,sections,scope,declared in valid:

@@ -29,6 +29,20 @@ def read_pixels(path, record, size):
     in single-level DDS files, which would discard fine detail across the atlas."""
     from PIL import Image
     width, height, kind = record
+    if kind == 0:
+        with path.open('rb') as stream:
+            stream.seek(148)
+            pixels = stream.read(width * height * 4)
+        if len(pixels) != width * height * 4:
+            raise ValueError('DDS data')
+        if (width, height) == size:
+            return pixels
+        image = Image.frombytes('RGBA', (width, height), pixels)
+        rgb = image.convert('RGBX').resize(size, Image.Resampling.BOX)
+        alpha = image.getchannel('A').resize(size, Image.Resampling.BOX)
+        data = bytearray(rgb.tobytes())
+        data[3::4] = alpha.tobytes()
+        return data
     block = 8 if kind == 1 else 16
     with path.open('rb') as stream:
         header = stream.read(148)

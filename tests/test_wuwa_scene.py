@@ -16,6 +16,80 @@ from wuwa import ini, evaluate
 
 
 class SceneTests(unittest.TestCase):
+    def test_active_surface_alias_wins_over_other_native_filter(self):
+        from wuwa.scene import scenes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pack(root / 'mod.zip', False)
+            with zipfile.ZipFile(root / 'mod.zip') as archive:
+                archive.extractall(root / 'mod')
+            mod = root / 'mod'
+            source = next(mod.rglob('starter.ini'))
+            source.write_text(source.read_text().replace('ps-t3 = ref ResourceA', """
+run = CommandListSurface
+ps-t[FilterOther] = ref ResourceB
+""") + """
+[Constants]
+global $paint = 0
+[KeyPaint]
+key = P
+type = cycle
+$paint = 0,1
+[CommandListSurface]
+local $main = ps-t0->format == 98 && ps-t3->format == 99
+if $main
+    run = CommandListPalette
+    ps-t3 = ref ResourceSelected
+endif
+[CommandListPalette]
+if $paint
+    ResourceSelected = ref ResourceB
+else
+    ResourceSelected = ref ResourceA
+endif
+[FilterOther]
+match_format = BC7_UNORM_SRGB
+match_dhash = 1234567890123456
+""")
+            with patch.object(library, 'WU', root):
+                for live in (False, True):
+                    for paint, expected in enumerate(('One.dds', 'Two.dds')):
+                        with contextlib.closing(scenes(mod, live=live, state={'paint': paint})) as models:
+                            scene = next(models)
+                            material = int(scene.commands.splitlines()[0].split()[2])
+                            self.assertEqual(scene.materials[material][0].name, expected)
+                            self.assertEqual(scene.issues, {})
+
+    def test_scoped_dhash_and_active_this(self):
+        from wuwa.materials import apply_overrides
+        from types import SimpleNamespace
+        source = """[ResourcePaint]
+filename = Textures/c=1 f=BC7_UNORM_SRGB t=12345678 d=0123456789abcdef.dds
+[FilterPaint]
+match_dhash = 0123456789abcdef
+match_format = BC7_UNORM_SRGB
+[TextureOverrideComponent1]
+ps-t3 = ref ResourcePaint
+if ps-t3->HammingDistance(FilterPaint) == 0
+drawindexed = 3, 0, 0
+endif
+[TextureOverridePaint]
+hash = 12345678
+run = CommandListOverride
+[CommandListOverride]
+if $enabled
+this = ref ResourceOther
+endif
+"""
+        mesh = SimpleNamespace(parent=Path('mod'), images=[],
+                               refs={'resourcepaint': Path('c=1 f=BC7_UNORM_SRGB t=12345678 d=0123456789abcdef.dds')})
+        for enabled, expected in enumerate(('resourcepaint', 'resourceother')):
+            result = evaluate.Evaluation(source, {'enabled': enabled}).run()
+            slots = {}
+            evaluate.project(result, slots)
+            apply_overrides(source, mesh, slots, result)
+            self.assertEqual(slots['0 3'][1]['3'], expected)
+
     def test_scoped_cycles_follow_only_reachable_names(self):
         from wuwa.state import switches
         from menu_maker import cycles

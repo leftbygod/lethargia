@@ -54,18 +54,6 @@ def surface_layout(operations, signals):
     return {'0': '98', '1': '77', '2': choices.pop()}
 
 
-def alias_layout(operations):
-    for command, _ in operations:
-        if not command.op.startswith('local $'):
-            continue
-        tests = dict(FORMAT.findall(command.arg))
-        if tests.get('0') == '77' and tests.get('1') == '99':
-            return {'0': '77', '1': '99'}
-        if tests.get('0') == '98' and tests.get('2') == '61' and tests.get('3') == '99':
-            return {'0': '98', '1': '77', '2': '61', '3': '99'}
-    return {}
-
-
 def binding_inputs(operations, profile):
     used = set()
     definitions = defaultdict(set)
@@ -105,7 +93,7 @@ def diffuse(mesh, root, slots, points, decoded):
     return choices[0] if len(choices) == 1 else None
 
 
-def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None):
+def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None, evaluation=None):
     """Replace only proven bindings; retain the shared draw and UV reader."""
     if len(source) > 700_000:
         return set()
@@ -138,30 +126,41 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
                            re.match(r'filter(?:_c\d+)?_d(?:_|\])', c.op[5:]) for c, _ in operations)
             indirect = any(c.arg.removeprefix('ref ') in aliases for c, _ in operations
                            if c.op.startswith('ps-t'))
-            if not indirect and not explicit:
+            if not indirect and not explicit and not any(
+                    c.op.startswith('ps-t') and '->format' in guard
+                    for c, guards in operations for guard in guards):
                 continue
             # The common evaluator already selected the surface signature.
             # Replaying with a partial layout can remove an active binding.
             dependencies.update(binding_inputs(operations, profile))
-            if not indirect:
+            if not indirect and evaluation is None:
                 continue
-            layout = alias_layout(operations)
         context = rules.context(source, values)
         affected = False
         locked = profile.flags.keys() - profile.adjustable
-        result = evaluate.Evaluation(source, context, formats=layout, locked=locked).run()
+        if multi_pass or evaluation is None:
+            result = evaluate.Evaluation(source, context, formats=layout, locked=locked).run()
+        else:
+            result = evaluation
         for draw in result.draws:
             command = ranges.get(draw.origin) if ranges is not None else draw.key
             bound = dict(draw.bindings)
-            if command not in slots or slots[command][0] != comp:
+            if command not in slots or slots[command][0] != comp or draw.component != comp:
                 continue
             if multi_pass:
                 if samples is None:
-                    samples = cover.geometry_samples(mesh, slots)
-                name = diffuse(mesh, root, bound, samples.get(comp), decoded)
+                    samples = {}
+                    cover.geometry_samples(mesh, slots, samples)
+                name = diffuse(mesh, root, bound, samples.get(command), decoded)
             else:
-                name = next((bound[k] for k in ('diffuse', '3', '1', '0')
-                             if k in bound and bound[k] in mesh.refs), None)
+                # A draw can install native filters for other forms at the
+                # same time as the active surface receives its own alias.
+                if draw.color_slot is None and not indirect:
+                    continue
+                slot = draw.color_slot or '3'
+                name = bound.get(slot)
+                if name not in mesh.refs or slots[command][1].get(slot) != name:
+                    continue
             if name:
                 slots[command] = comp, dict(bound, diffuse=name)
             elif multi_pass:
@@ -169,7 +168,7 @@ def resolve(root, mesh, source, values, profile, slots, options=(), ranges=None)
             else:
                 continue
             affected = True
-        if affected:
+        if affected and multi_pass:
             dependencies.update(binding_inputs(operations, profile))
     if signals:
         matched_surfaces(mesh, source, options, signals, values, slots)
@@ -262,9 +261,16 @@ def shared_atlases(root, mesh, source, slots, candidates):
     guid = rules.local_values(source, {}).get('object_guid')
     if not ident or guid is None:
         return []
-    missing = {c: key for key, (c, bound) in slots.items()
-               if c in ('0', '1', '2', '5', '6', '7', '8') and not bound}
+    ranges = defaultdict(list)
+    for key, (component, bound) in slots.items():
+        if not bound and component is not None:
+            ranges[component].append(key)
+    missing = {c: keys[0] for c, keys in ranges.items() if len(keys) == 1}
     if not missing:
+        return []
+    from viewer_forms import object_layout
+    layout = object_layout(source)
+    if not layout:
         return []
     files = set(candidates)
     groups = defaultdict(list)
@@ -276,7 +282,7 @@ def shared_atlases(root, mesh, source, slots, candidates):
             for _, other, text in cover.ordered_meshes(options):
                 if other.short or cover.component_id(text) != ident:
                     continue
-                if rules.local_values(text, {}).get('object_guid') != guid:
+                if rules.local_values(text, {}).get('object_guid') != guid or object_layout(text) != layout:
                     continue
                 filters = {s.name: s.fields for s in ini.own(text) if s.name.startswith('filter')}
                 draws = {}
@@ -301,7 +307,6 @@ def shared_atlases(root, mesh, source, slots, candidates):
         target = indexed_uv(mesh, missing[comp])
         if not target:
             continue
-        points = {target[i:i+4] for i in range(0, len(target), 4)}
         identical = defaultdict(dict)
         for sibling, other, command, path in group:
             data = indexed_uv(other, command)
@@ -312,7 +317,7 @@ def shared_atlases(root, mesh, source, slots, candidates):
                 record = cover.dds_record(path, sibling)
                 if record and cover.classify_map(cover.decode_map(path, record, 64)) == 'face':
                     verified[comp].append(path)
-            if not data or not points <= {data[i:i+4] for i in range(0, len(data), 4)}:
+            if data != target:
                 continue
             with path.open('rb') as stream:
                 digest = hashlib.file_digest(stream, 'sha256').digest()

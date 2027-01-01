@@ -54,10 +54,10 @@ def material_hint(f,aliases):
  return name
 
 def component_id(s):
- for section in ini.components(s):
-  if section.component=='0':
-   value=section.fields.get('hash','')
-   if re.fullmatch(r'[0-9a-f]{8}',value):return value
+ ids={section.fields['hash'] for section in ini.components(s) if section.fields.get('hash')}
+ if len(ids)==1:
+  value=next(iter(ids))
+  if re.fullmatch(r'[0-9a-f]{8}',value):return value
 
 def local_materials(p,options):
  # Match the character buffer, never a translated character / directory name.
@@ -116,14 +116,15 @@ def override_candidates(source):
   if len(bound & filters)<2:result.pop(section.component,None)
  return result
 
-def surface_overrides(p,mesh,source,slots,values,samples=None):
+def surface_overrides(p,mesh,source,slots,values,samples=None,active=None):
  """Distinguish a base atlas from auxiliary passes using the active UV range.
  Alpha alone is not a transparency test: WWMI also stores material data there.
  """
  candidates=override_candidates(source)
  if not candidates or not (mesh/'TexCoord.buf'):return {}
- active=set()
- batches(source,values,active_refs=active)
+ if active is None:
+  active=set()
+  batches(source,values,active_refs=active)
  refs=mesh.refs
  coverage={}
  def signal(name,points):
@@ -143,7 +144,7 @@ def surface_overrides(p,mesh,source,slots,values,samples=None):
  result={}
  for cmd,(comp,bindings) in slots.items():
   if comp not in candidates or len(bindings)<2 or not all(k.startswith('filtertexture') for k in bindings):continue
-  choices=[name for name in active & candidates.get(comp,set())
+  choices=[name for name in set(active) & candidates.get(comp,set())
            if name in refs and dds_record(refs[name],p)]
   if len(choices)!=1:continue
   name=choices[0]
@@ -200,6 +201,29 @@ def geometry_migration_needed(path,size,stamp):
     if name.startswith('resourcebypass'):continue
     buffers.setdefault(command.op,set()).add(name)
  return any(len(names)>1 for names in buffers.values())
+
+@lru_cache(maxsize=1024)
+def material_migration_needed(path,size,stamp,color,schema):
+ # Earlier records have no per-draw provenance. Check only the declarations
+ # that can change the selected surface or an explicitly initialized range.
+ if size>5000000:return False
+ source=read_declarations(path,size,stamp)
+ if schema<4 and any(ini.preview_initializers(source)):return True
+ if not color:return False
+ sections=ini.own(source)
+ if any('->hammingdistance(' in c.arg for s in sections for c in s.commands) and any(
+          ' d=' in s.fields.get('filename','') for s in sections):return True
+ if any(s.name.startswith('filter') and 'match_dhash' in s.fields and not s.fields.get('match_format')
+        for s in sections):return True
+ for component in ini.components(source):
+  operations=[c for c,_ in ini.guarded(source,component)]
+  filters={c.arg.removeprefix('ref ') for c in operations if c.op.startswith('ps-t[filter')}
+  direct={c.arg.removeprefix('ref ') for c in operations if c.op=='ps-t3'}
+  if filters and direct and filters!=direct:return True
+  if schema<4 and not filters and not direct and any(c.op=='drawindexed' for c in operations):
+   if any(s.name.startswith('resource') and ' t=' in s.fields.get('filename','') for s in sections):
+    return True
+ return False
 
 def preview_stamp(p, color, legacy=False):
  # Use only directory metadata in the common path. Rename on enable/
@@ -273,16 +297,18 @@ def cached_wuwa(p,color,stamp):
   if record.is_file() and record.stat().st_size<1024:
    cached=json.loads(record.read_text('utf8'))
    if cached['stamp']==stamp or ('schema' not in cached and cached['stamp']==preview_stamp(p,color,True)):
-    if cached.get('schema',0)<3:
+    schema=cached.get('schema',0)
+    if schema<5:
      for source in inis(p):
       info=source.stat()
       args=source,info.st_size,info.st_mtime_ns
-      if geometry_migration_needed(*args) or (color and migration_needed(*args)):return
+      if schema<3 and (geometry_migration_needed(*args) or (color and migration_needed(*args))):return
+      if material_migration_needed(*args,color,schema):return
     name=cached['name']
     if name and re.fullmatch(r'[a-f0-9]{64}(?:-color)?\.png',name) and name.endswith('-color.png')==color:
      image=record.parent/name
      if image.is_file() and image.stat().st_size>8:
-      if cached['stamp']!=stamp:dump(record,dict(stamp=stamp,name=name,schema=2))
+      if cached['stamp']!=stamp or schema<5:dump(record,dict(stamp=stamp,name=name,schema=5))
       return image
  except (OSError,ValueError,TypeError,KeyError):pass
 
@@ -294,7 +320,7 @@ def build_preview(p,color,stamp):
  if image and p.is_dir() and preview_stamp(p,color)==stamp:
   try:
    record.parent.mkdir(parents=True,exist_ok=True)
-   dump(record,dict(stamp=stamp,name=image.name,schema=3))
+   dump(record,dict(stamp=stamp,name=image.name,schema=5))
   except OSError:pass
  return image
 
@@ -347,8 +373,8 @@ def build_wuwa(p,color,preview=None):
   record=preview_record(p,color)
   try:
    previous=json.loads(record.read_text('utf8')) if record.stat().st_size<1024 else {}
-   if isinstance(previous,dict) and (previous.get('stamp')!=preview or previous.get('schema',0)<3):
-    dest=root/(hashlib.sha256((key+preview).encode()).hexdigest()+('-color' if color else '')+'.png')
+   if isinstance(previous,dict) and (previous.get('stamp')!=preview or previous.get('schema',0)<5):
+    dest=root/(hashlib.sha256((key+preview+'-surface5').encode()).hexdigest()+('-color' if color else '')+'.png')
   except (OSError,ValueError,TypeError):pass
  if dest.is_file() and dest.stat().st_size>8:return dest
  return render_options(p,color,options,vals,root,dest,preview)
@@ -891,16 +917,23 @@ def dds_record(path,p,explicit=False):
  with path.open('rb') as f:h=f.read(148)
  if len(h)<148 or h[:4]!=b'DDS ':return
  height,width=struct.unpack_from('<II',h,12)
- minimum=4 if path.stem.lower().endswith('_d') else 256
+ minimum=4 if explicit or path.stem.lower().endswith('_d') else 256
  if not all(minimum<=x<=8192 and x%4==0 for x in (height,width)):return
  if h[84:88]!=b'DX10':return
  code=struct.unpack_from('<I',h,128)[0]
+ if explicit and code in (28,29) and width*height<=4194304:return width,height,0
  if explicit and code in (98,77,71):code+=1
  if code not in (99,78,72):return
  return width,height,{99:7,78:3,72:1}[code]
 
 def decode_map(path,record,side=512,rgba=False):
  width,height,n=record
+ if n==0:
+  with path.open('rb') as f:
+   f.seek(148)
+   data=f.read(width*height*4)
+  if len(data)!=width*height*4:return
+  return scale_pixels(data,width,height,side,rgba)
  # Decimate whole BC blocks before decoding. Peak memory stays independent of source resolution.
  bs=8 if n==1 else 16
  stride=width//4*bs
@@ -926,7 +959,6 @@ def decode_map(path,record,side=512,rgba=False):
 
 def decode_blocks(payload,w,h,n,side,rgba=False):
  from PIL import _imaging as core
- from PySide6.QtGui import QImage
  image=core.new('RGBA',(w,h));region=(0,0,w,h)
  decoder=core.bcn_decoder('RGBA',n,'BC'+str(n));decoder.setimage(image,region)
  if decoder.decode(bytes(payload))!=(-1,0):return
@@ -934,8 +966,13 @@ def decode_blocks(payload,w,h,n,side,rgba=False):
  channels=4 if rgba else 3
  rgb=encoder.encode(w*h*channels)[2]
  if len(rgb)!=w*h*channels:return
+ return scale_pixels(rgb,w,h,side,rgba)
+
+def scale_pixels(rgb,w,h,side,rgba):
+ from PySide6.QtGui import QImage
  if not rgba:
-  source=QImage(rgb,w,h,w*3,QImage.Format_RGB888)
+  channels=len(rgb)//(w*h)
+  source=QImage(rgb,w,h,w*channels,QImage.Format_RGBX8888 if channels==4 else QImage.Format_RGB888)
   small=source.scaled(side,side,Qt.IgnoreAspectRatio,Qt.SmoothTransformation).convertToFormat(QImage.Format_RGB888)
   return bytes(small.constBits())
  # Filter straight RGB separately: many WWMI diffuse textures store

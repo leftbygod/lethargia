@@ -8,7 +8,8 @@ from . import ini
 FILTER_ROLE = re.compile(r'filter(?:_c\d+)?_([dlmn])(?:_|$)')
 COMPARE = {'==': operator.eq, '!=': operator.ne, '>': operator.gt,
            '<': operator.lt, '>=': operator.ge, '<=': operator.le}
-TOKEN = re.compile(r'\s*(\$\w[\w\\]*|\$\\[\w\\]+|(?:ps-t|o)\d+->(?:format|width|height)|ps->srv_type\(\d+\)|'
+TOKEN = re.compile(r'\s*(\$\w[\w\\]*|\$\\[\w\\]+|ps-t\d+->hammingdistance\(filter[\w\\.-]+\)|'
+                   r'(?:ps-t|o)\d+->(?:format|width|height)|ps->srv_type\(\d+\)|'
                    r'ps-t\d+|o\d+|ps\b|resource[\w\\.-]+|null|[-+]?(?:\d+(?:\.\d*)?|\.\d+)|'
                    r'===|!==|==|!=|>=|<=|&&|\|\||[!<>()])')
 PRESENT = object()
@@ -55,6 +56,8 @@ def expression(text, values, scope='', slots=None, formats=None, root=None):
             if key.startswith('\\') and key.rpartition('\\')[0].strip('\\') == scope:
                 key = key.rpartition('\\')[2]
             return values.get(key)
+        if '->hammingdistance(' in token:
+            return (slots or {}).get(token)
         if token.endswith('->format'):
             slot = token[:-8].removeprefix('ps-t')
             value = (formats or {}).get(slot)
@@ -117,6 +120,7 @@ class Draw:
     bindings: tuple
     opacity: float
     buffers: tuple
+    color_slot: str | None = None
 
     @property
     def key(self):
@@ -184,18 +188,32 @@ class Evaluation:
         self.scope = next((s.scope for s in self.roots if s.scope), '')
         self.values = dict(values)
         self.formats = formats or {}
+        self.color_slot = None
         self.locked = set(locked)
         self.all_ranges = all_ranges
-        self.filters = filters(source)
         self.draws = []
         self.refs = set()
+        self.overrides = {}
+        self.texture_hashes = {}
+        self.filter_index = {}
         self.diagnostics = set()
+        self.diagnostics.update('malformed declaration: ' + name for name, _ in ini.preview_initializers(source))
         self.steps = 0
         self.calls = {}
         # A generated buffer declared as a copy is available in the bind pose.
         self.generated = {c.op: PRESENT for s in self.roots for c in s.commands
                           if c.op.startswith('resource') and c.arg.startswith('copy resource')}
         for section in self.sections:
+            if section.name.startswith('filter'):
+                self.filter_index.setdefault(section.name, []).append(section)
+                if ini.qualified(section) != section.name:
+                    self.filter_index.setdefault(ini.qualified(section), []).append(section)
+            if section.name.startswith('resource'):
+                digest = re.search(r'\bd=([0-9a-f]{16})\b', section.fields.get('filename', ''))
+                if digest:
+                    self.texture_hashes[ini.qualified(section)] = int(digest[1], 16)
+                    if section.file == getattr(source, 'file', ''):
+                        self.texture_hashes[section.name] = int(digest[1], 16)
             if section.name.startswith(('commandlist', 'customshader')):
                 for name in {section.name, ini.qualified(section)}:
                     self.calls.setdefault(name, []).append(section)
@@ -219,27 +237,33 @@ class Evaluation:
             start = len(self.draws)
             best = None
             prior_refs = self.refs.copy()
+            prior_overrides = self.overrides.copy()
             # Select one coherent execution, never splice bindings from two passes.
             for layout in layouts:
                 self.formats = layout
                 self.values = initial.copy()
                 self.refs = prior_refs.copy()
+                self.overrides = prior_overrides.copy()
                 self.execute_root(section)
                 draws = self.draws[start:]
                 del self.draws[start:]
                 score = (sum(d.count for d in draws if d.bindings),
                          sum(d.count for d in draws), len(self.refs))
                 if best is None or score > best[0]:
-                    best = score, draws, self.values, self.refs
+                    best = score, draws, self.values, self.refs, self.overrides
             self.formats = {}
             self.draws.extend(best[1])
             self.values = best[2]
             self.refs = best[3]
+            self.overrides = best[4]
             self.diagnostics.add('inferred surface pass')
         return self
 
     def execute_root(self, section):
         self.component = section.component
+        self.root_section = section
+        color_slots = [slot for slot, code in self.formats.items() if slot.isdecimal() and code == '99']
+        self.color_slot = color_slots[0] if len(color_slots) == 1 else None
         self.slots = {key: PRESENT for key in ('o0', 'o1', 'o2', 'ps-t0', 'ps-t1', 'ps-t2', 'ps-t3')}
         self.slots.update(self.generated)
         self.initial = self.slots.copy()
@@ -272,6 +296,8 @@ class Evaluation:
                 else:
                     self.diagnostics.add('orphan branch')
                     return
+                if '->hammingdistance(' in arg:
+                    self.distances(section, arg)
                 test = True if op == 'else' else expression(
                     arg, self.values | local, section.scope, self.slots, self.formats, self.scope)
                 if test is None:
@@ -296,9 +322,6 @@ class Evaluation:
                     self.slots = self.initial.copy()
                     self.bindings = self.initial_bindings.copy()
                 elif arg.startswith(('commandlist', 'customshader')):
-                    if arg.startswith('commandlist\\siblingdhash\\'):
-                        self.diagnostics.add(arg)
-                        continue
                     targets = self.calls.get(arg, ())
                     local_targets = [s for s in targets if s.file == section.file and s.name == arg]
                     if not local_targets:
@@ -307,6 +330,10 @@ class Evaluation:
                         self.diagnostics.add(arg)
                         continue
                     target = local_targets[0]
+                    if arg.startswith('commandlist\\siblingdhash\\'):
+                        if enabled:
+                            self.lookup_material(target, stack, origin)
+                        continue
                     if arg.startswith('customshader'):
                         fields = {c.op: c.arg for c in target.commands}
                         if fields.get('blend') != 'add blend_factor inv_blend_factor':
@@ -333,10 +360,12 @@ class Evaluation:
                     buffers = tuple((k, self.slots[k]) for k in ('ib', 'vb0', 'vb2')
                                     if k in self.slots and self.slots[k] is not PRESENT)
                     self.draws.append(Draw(origin, self.component, start, count, base,
-                                           tuple(self.bindings.items()), opacity, buffers))
+                                           tuple(self.bindings.items()), opacity, buffers, self.color_slot))
             elif op.startswith(('$', 'local $')):
                 key = ini.variable(op.split('$', 1)[1], section.scope, self.scope)
                 if key not in self.locked:
+                    if '->hammingdistance(' in arg:
+                        self.distances(section, arg)
                     result = expression(arg, self.values | local, section.scope, self.slots, self.formats, self.scope)
                     if result is not None:
                         (local if key in local else self.values)[key] = result
@@ -345,19 +374,63 @@ class Evaluation:
         if conditions:
             self.diagnostics.add('missing endif')
 
+    def lookup_material(self, target, stack, origin):
+        """Resolve a sibling lookup at its call site, isolating its temporary
+        slots and draw commands from the owning mesh."""
+        saved = (self.slots, self.bindings, self.aliases, self.values,
+                 self.initial, self.initial_bindings, self.refs, self.overrides)
+        self.slots, self.bindings, self.aliases = {}, {}, {}
+        self.initial, self.initial_bindings, self.refs, self.overrides = {}, {}, set(), {}
+        self.values = self.values.copy()
+        start = len(self.draws)
+        self.execute(target, stack, origin, 1.0)
+        del self.draws[start:]
+        candidates = {name for slot, name in self.bindings.items()
+                      if slot == 'diffuse' or slot.startswith('filter')}
+        (self.slots, self.bindings, self.aliases, self.values,
+         self.initial, self.initial_bindings, self.refs, self.overrides) = saved
+        if len(candidates) == 1:
+            bind(self.bindings, 'diffuse', candidates.pop())
+        else:
+            self.diagnostics.add('ambiguous lookup: ' + target.name)
+
+    def filter_for(self, section, name):
+        declarations = self.filter_index.get(name, ())
+        local = [s for s in declarations if s.file == section.file]
+        if not local:
+            local = [s for s in declarations if s.scope == section.scope or ini.qualified(s) == name]
+        return local[0] if len(local) == 1 else None
+
+    def distances(self, section, arg):
+        for token in re.findall(r'ps-t\d+->hammingdistance\(filter[\w\\.-]+\)', arg):
+            slot, name = token[:-1].split('->hammingdistance(')
+            self.slots.pop(token, None)
+            source = self.texture_hashes.get(self.slots.get(slot))
+            target = self.filter_for(section, name)
+            if target and source is not None:
+                digest = target.fields.get('match_dhash', '')
+                if re.fullmatch(r'[0-9a-f]{16}', digest):
+                    self.slots[token] = (source ^ int(digest, 16)).bit_count()
+
     def assign(self, section, op, arg):
         name = arg.removeprefix('ref ').strip()
         value = self.aliases.get(name, self.slots.get(name, name))
         if name.startswith(('ps-t', 'vb', 'ib')) and name not in self.slots:
             value = None
         if (name.startswith('resource') and section.scope and section.file != self.roots[0].file
-                and '\\' not in name and name not in self.aliases):
-            value = 'resource\\' + section.scope + '\\' + name[8:] if section.scope else value
+                and '\\' not in name):
+            qualified = 'resource\\' + section.scope + '\\' + name[8:]
+            value = self.aliases.get(qualified, self.slots.get(qualified, qualified))
         if op == 'this':
             if isinstance(value, str) and value.startswith('resource'):
                 self.refs.add(value)
+                digest = getattr(self, 'root_section', section).fields.get('hash', '')
+                if re.fullmatch(r'[0-9a-f]{8}', digest):
+                    self.overrides[digest] = self.overrides.get(digest, frozenset()) | {value}
             return
         if op.startswith('resource') and op != 'resource\\rabbitfx\\diffuse':
+            if section.scope and section.file != self.roots[0].file and '\\' not in op:
+                op = 'resource\\' + section.scope + '\\' + op[8:]
             self.aliases[op] = value
             bind(self.slots, op, value)
             return
@@ -373,8 +446,19 @@ class Evaluation:
             role = FILTER_ROLE.match(name)
             if role and role[1] in 'dl':
                 bind(self.bindings, 'diffuse' if role[1] == 'd' else 'lightmap', value if isinstance(value, str) else None)
-            elif name in self.filters:
-                bind(self.bindings, name, value if isinstance(value, str) else None)
+            elif not role:
+                declaration = self.filter_for(section, name)
+                if not declaration:
+                    return
+                fields = declaration.fields
+                digest = fields.get('match_dhash')
+                if digest and not re.fullmatch(r'[a-f0-9]{16}', digest):
+                    self.diagnostics.add('invalid dHash: ' + name)
+                    return
+                if fields.get('match_format', '').endswith('_srgb') or (
+                        digest and not fields.get('match_format')):
+                    key = declaration.name if declaration.file == self.roots[0].file else ini.qualified(declaration)
+                    bind(self.bindings, key, value if isinstance(value, str) else None)
             return
         if re.fullmatch(r'ps-t\d+', op):
             bind(self.slots, op, value)

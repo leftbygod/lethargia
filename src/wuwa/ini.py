@@ -118,6 +118,21 @@ def components(source):
     return [s for s in own(source) if s.component is not None]
 
 
+def preview_initializers(source):
+    """Keep numeric defaults on invalid modifiers only for an authored cycle."""
+    sections = own(source)
+    keys = {c.op for s in sections if s.name.startswith('key') and s.fields.get('type') in ('toggle','cycle')
+            for c in s.commands if c.op.startswith('$')}
+    for section in sections:
+        if section.name != 'constants':
+            continue
+        for command in section.commands:
+            match = re.fullmatch(r'global\s+\w+\s+(\$\w+)', command.op)
+            if (match and match[1] in keys and not command.op.startswith('global persist ')
+                    and re.fullmatch(r'-?\d+(?:\.\d+)?', command.arg)):
+                yield match[1][1:], command.arg
+
+
 def guarded(source, root):
     """Yield the enclosing predicates for each operation, following local calls."""
     budget = 250000
@@ -168,7 +183,7 @@ def own(source):
 def qualified(section):
     if not section.scope or '\\' in section.name:
         return section.name
-    for prefix in ('resource', 'commandlist', 'customshader'):
+    for prefix in ('resource', 'commandlist', 'customshader', 'filter'):
         if section.name.startswith(prefix):
             return prefix + '\\' + section.scope + '\\' + section.name[len(prefix):]
     return section.name
@@ -187,8 +202,9 @@ def lookup(source, caller, name):
 def encode(source):
     # Only declarations used by the live evaluator cross the process boundary.
     allowed = ('if', 'elif', 'else', 'endif', 'run', 'drawindexed', 'ps-t', 'resource',
-               'this', 'vb', 'ib', 'match_format', 'blend', '$', 'local $')
-    sections = [s for s in program(source) if not s.name.startswith(('key', 'resource'))]
+               'this', 'vb', 'ib', 'match_format', 'match_dhash', 'hash', 'blend', '$', 'local $')
+    sections = [s for s in program(source) if not s.name.startswith('key') and
+                (not s.name.startswith('resource') or ' d=' in s.fields.get('filename', ''))]
     if len(sections) > 512:
         # A large multi-file mod can carry an entire in-game menu. Keep the
         # local definitions plus only the command lists used across files.
@@ -207,7 +223,7 @@ def encode(source):
         sections = [s for s in sections if s in reachable]
     return [getattr(source, 'file', ''), [
         [s.file, s.scope, s.name, [[c.line, c.op, c.arg] for c in s.commands
-                                   if c.op.startswith(allowed)]]
+                                   if c.op.startswith(allowed) or (c.op == 'filename' and ' d=' in c.arg)]]
         for s in sections]]
 
 

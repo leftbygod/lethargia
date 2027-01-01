@@ -63,6 +63,20 @@ class PreviewCacheTests(unittest.TestCase):
         direct.rename(folder / 'other.pak')
         self.assertEqual(library.spf_config(nested), config)
 
+    def test_only_competing_surface_cache_is_rebuilt(self):
+        mod = self.wu / 'model'
+        mod.mkdir()
+        ini = mod / 'mod.ini'
+        image = self.root / ('c' * 64 + '-color.png')
+        image.write_bytes(b'\x89PNG\r\n\x1a\npreview')
+        for commands, expected in [('ps-t3 = ResourceColor', image),
+                                   ('ps-t3 = ResourceColor\nps-t[FilterOther] = ResourceMap', None)]:
+            ini.write_text('[TextureOverrideComponent0]\n' + commands + '\ndrawindexed = 3, 0, 0')
+            stamp = models.preview_stamp(mod, True)
+            library.dump(models.preview_record(mod, True), dict(stamp=stamp, name=image.name, schema=4))
+            self.assertEqual(models.cached_preview(mod, True), expected)
+            self.assertTrue(image.is_file())
+
     def test_wuwa_retry_and_geometry(self):
         mod = self.wu / 'sample'
         mod.mkdir()

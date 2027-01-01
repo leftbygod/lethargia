@@ -1,6 +1,5 @@
 """Small, data-only WWMI preview rules. Nothing here invokes an INI command."""
 import re
-from dataclasses import replace
 from collections import defaultdict
 
 import library
@@ -23,6 +22,8 @@ def local_values(source, values):
         for key, value in values.items():
             if key.startswith('\\'+scope+'\\') and key.rpartition('\\')[0][1:] == scope:
                 result[key.rpartition('\\')[2]] = value
+    for name, value in ini.preview_initializers(source):
+        result[name] = float(value)
     for name, value in ini.declarations(source):
         if re.fullmatch(r'-?\d+(?:\.\d+)?', value):
             result[name] = float(value)
@@ -276,42 +277,11 @@ def menu_values(path, source, values, used):
 
 
 def sibling_bindings(path, mesh, source, values):
-    """Only explicit sibling dHash calls may resolve a named diffuse declaration."""
-    sections = ini.program(source)
-    calls = {c.arg for section in ini.own(source) for c, _ in ini.guarded(source, section)
-             if c.op == 'run' and c.arg.startswith('commandlist\\siblingdhash\\')}
-    if not calls:
-        return source
-    replacements = {}
-    for section in sections:
-        if not section.scope.startswith('siblingdhash\\') or ini.qualified(section) not in calls:
-            continue
-        file = library.P(section.file)
-        text = ini.Source('', sections, section.file)
-        local = context(text, local_values(text, values))
-        result = evaluate.Evaluation(text, local)
-        result.slots, result.aliases, result.bindings = {}, {}, {}
-        result.component = None
-        result.initial = {}
-        result.initial_bindings = {}
-        result.execute(section, (), (), 1.0)
-        names = {v for k, v in result.bindings.items() if k == 'diffuse' or k in result.filters}
-        if len(names) != 1:
-            continue
-        resource = names.pop()
-        entries = cover.resources(text, cover.asset_catalog(path), file.parent.relative_to(path))
-        item = entries.get(resource)
-        if not item or item[0].suffix.lower() != '.dds':
-            continue
-        alias = 'resource\\' + section.scope + '\\' + resource[8:]
-        mesh.refs[alias] = item[0]
-        if item[0] not in mesh.images:
-            mesh.images.append(item[0])
-        replacements[ini.qualified(section)] = alias
-    if not replacements:
-        return source
-    linked = tuple(replace(s, commands=tuple(
-        ini.Command(c.line, 'resource\\rabbitfx\\diffuse', replacements[c.arg])
-        if c.op == 'run' and c.arg in replacements else c for c in s.commands))
-        for s in sections)
-    return ini.Source(source, linked, getattr(source, 'file', ''))
+    """Provide scoped defaults for lookups. The linked mesh catalog already
+    contains their resources, and the evaluator resolves the active branch."""
+    for section in ini.program(source):
+        if section.scope.startswith('siblingdhash\\') and section.name == 'constants':
+            text = ini.Source('', ini.program(source), section.file)
+            for name, value in local_values(text, {}).items():
+                values.setdefault(ini.variable(name, section.scope, namespace(source)), value)
+    return source

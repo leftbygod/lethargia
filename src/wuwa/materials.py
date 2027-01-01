@@ -6,30 +6,94 @@ from . import ini
 from .resources import MeshFiles
 
 
-def component_maps(source, mesh, active):
-    """Keep local candidates tied to their component and active overrides."""
-    candidates = defaultdict(dict)
+def descriptor(path):
+    match = re.match(r'(?:components?-|c=)(\d+(?:-\d+)*)\s', path.stem.lower())
+    return match[1].split('-') if match else []
+
+
+def auxiliary(name):
+    return bool(re.search(r'(?:shine|gloss|specular|glow|emissive|normal(?:map)?|light(?:map)?|'
+                          r'mask|roughness|metallic|materialmap|_n|_l|_m|_s|_ao|_fx)$', name))
+
+
+def apply_overrides(source, mesh, slots, evaluation):
+    """Match active replacements to native texture IDs. A filter's dHash
+    can identify the native ID only through an unambiguous local declaration."""
+    if not evaluation or not evaluation.overrides:
+        return
+    filters = {ini.qualified(s): s.fields for s in ini.program(source) if s.name.startswith('filter')}
+    filters.update({s.name: s.fields for s in ini.own(source) if s.name.startswith('filter')})
+    native = defaultdict(set)
+    for path in mesh.images:
+        match = re.search(r'\bt=([0-9a-f]{8})\s+d=([0-9a-f]{16})\b', path.stem.lower())
+        if match and path.parent == mesh.parent / 'Textures':
+            native[match[2]].add(match[1])
+    for _, bound in slots.values():
+        for slot, name in list(bound.items()):
+            path = mesh.refs.get(name)
+            match = re.search(r'\bt=([0-9a-f]{8})\b', path.stem.lower()) if path else None
+            hashes = {match[1]} if match else native.get(filters.get(slot, {}).get('match_dhash'), set())
+            if len(hashes) != 1:
+                continue
+            replacements = evaluation.overrides.get(next(iter(hashes)))
+            if not replacements:
+                continue
+            if len(replacements) == 1:
+                bound[slot] = next(iter(replacements))
+            else:
+                bound['unresolved'] = ''
+                evaluation.diagnostics.add('competing texture overrides')
+
+
+def component_maps(source, mesh, active, slots, visible, evaluation):
+    """A shared atlas needs an active color binding on this object. A filename
+    or a different object's filter is insufficient evidence on its own."""
     declared = set()
-    confirmed = set()
     for section in ini.program(source):
         for command in section.commands:
             if command.op == 'this' or command.op.startswith(('ps-t', 'resource')):
                 name = command.arg.removeprefix('ref ')
+                if (name.startswith('resource') and section.scope
+                        and section.file != getattr(source, 'file', '') and '\\' not in name):
+                    name = 'resource\\' + section.scope + '\\' + name[8:]
                 if name in mesh.refs:
                     declared.add(mesh.refs[name])
-                    if command.op == 'this' and name in active:
-                        confirmed.add(mesh.refs[name])
+    confirmed = set()
+    owned = {mesh.refs[s.name] for s in ini.own(source)
+             if s.name.startswith('resource') and s.name in mesh.refs}
+    external = {mesh.refs[ini.qualified(s)] for s in ini.program(source)
+                if s.file != getattr(source, 'file', '') and s.name.startswith('resource')
+                and ini.qualified(s) in mesh.refs} - owned
+    if evaluation:
+        for digest, names in evaluation.overrides.items():
+            if len(names) == 1:
+                path = mesh.refs.get(next(iter(names)))
+                if path and re.search(r'\bt=' + re.escape(digest) + r'\b', path.stem.lower()):
+                    confirmed.add(path)
     linked = {mesh.refs[k] for k in active if k in mesh.refs}
+    filtered = set()
+    for key, (_, bound) in slots.items():
+        if visible is not None and key not in visible:
+            continue
+        atlases = {mesh.refs[name] for slot, name in bound.items()
+                   if slot.startswith('filter') and name in mesh.refs}
+        if len(atlases) == 1:
+            filtered.update(atlases)
+    candidates = defaultdict(dict)
     for path in mesh.images:
+        if path in external and path not in linked and path not in filtered:
+            continue
         if path.parent != mesh.parent / 'Textures' and path not in linked:
             continue
-        if path in declared and path not in linked:
+        if path in declared and path not in linked and path not in filtered:
             continue
-        match = re.fullmatch(r'components?-(\d+(?:-\d+)*) t=([0-9a-f]{8})(?:\.\d+|_\w+)?', path.stem.lower())
-        if match:
-            parts = match[1].split('-')
-            for component in parts:
-                candidates[component][path] = len(parts), path in confirmed
+        parts = descriptor(path)
+        if not parts or (len(parts) > 1 and path not in filtered):
+            continue
+        if path in linked and path not in confirmed and path not in filtered:
+            continue
+        for component in parts:
+            candidates[component][path] = len(parts), path in confirmed
     return candidates
 
 
@@ -101,7 +165,7 @@ def surface_diagnostics(source, mesh, slots, commands, materials):
     return issues
 
 
-def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),visible=None):
+def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),visible=None,evaluation=None):
     tex=d/'TexCoord.buf'
     if not tex:return
     if tex.stat().st_size*3!=(d/'Position.buf').stat().st_size*4:return
@@ -116,7 +180,7 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
             if key in visible:selected[component].extend(ranges[key])
         samples.update(selected)
     if ranges:
-        for command,name in cover.surface_overrides(p,d,s,slots,vals,ranges).items():
+        for command,name in cover.surface_overrides(p,d,s,slots,vals,ranges,active).items():
             comp,bindings=slots[command]
             slots[command]=comp,dict(bindings,diffuse=name)
     heights=[z for points in samples.values() for z,_ in points]
@@ -125,9 +189,10 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
     records={};types={};maps={}
     # Keep full paths as keys. Different materials can both be named Base.dds.
     refs=d.refs
+    apply_overrides(s,d,slots,evaluation)
     used={refs.get(k) for _,bindings in slots.values() for k in bindings.values()}
     paths={};fallback={}
-    local=component_maps(s,d,active)
+    local=component_maps(s,d,active,slots,visible,evaluation)
     for f in used-{None}:
         desc=cover.dds_record(f,p,True)
         if desc:
@@ -152,18 +217,15 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
         points=samples.get(comp)
         if not points or height<60:return
         zs=[z for z,_ in points]
-        if comp=='1' and max(zs)>top-height*.2 and min(zs)>top-height*.80:return comp
+        if max(zs)>top-height*.2 and min(zs)>top-height*.80 and max(zs)-min(zs)>20:return 'hair'
         if min(zs)<top-height*.33:return
         extent=max(zs)-min(zs)
-        if comp=='2' and 9<extent<20:return 'face'
-        if comp in ('5','6','7','8') and 1.4<extent<4.2 and len(points)>=120:
+        if 9<extent<20:return 'face'
+        if 1.4<extent<4.2 and len(points)>=120:
             us=[j//3%64 for _,j in points];vs=[j//192 for _,j in points]
             if max(us)-min(us)>48 and max(vs)-min(vs)>48:return 'eye'
-        if comp in ('0','1'):return comp
     roles={comp:role_for(comp) for comp in samples}
     choices={}
-    diffuse={refs[k] for k in active if k in refs and refs[k].parent==d.parent/'Textures'
-             and refs[k].stem.lower() in ('diffuse','diffusemap','body_diffuse','basecolor','albedo')}
     def local_diffuse(comp):
         if comp in choices:
             return choices[comp]
@@ -171,18 +233,22 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
         ranked=[]
         points=samples.get(comp,())
         if not points:return
-        for path,(shared,confirmed) in local.get(comp,{}).items():
+        entries = local.get(comp, {})
+        if len(entries) > 1 and all(n > 1 for n, _ in entries.values()):
+            return
+        for path,(shared,confirmed) in entries.items():
             desc=cover.dds_record(path,p)
             if not desc:continue
             records[path]=desc
             kind,rgb=classify(path)
-            if kind=='invalid' or (kind=='iris' and roles.get(comp) in ('0','1','face')):continue
+            if kind=='invalid' or (kind=='iris' and roles.get(comp) != 'eye'):continue
             if kind=='face' and roles.get(comp)!='face':continue
-            if roles.get(comp)=='face' and kind!='face':continue
-            if shared>1 and kind!='iris' and max(desc[:2])<1024 and comp not in ('0','1'):continue
+            if roles.get(comp) in ('face','eye') and kind not in ('face','iris'):continue
+            if shared>1 and kind!='iris' and max(desc[:2])<1024:continue
             blank=sum(max(rgb[i:i+3])<10 for _,i in points)/len(points)
             if blank>.78:continue
-            score=(kind=='iris' and roles.get(comp)=='eye',-shared,confirmed,min(desc[:2]))
+            if confirmed and min(desc[:2]) < 512 and kind != 'iris':continue
+            score=(kind=='iris' and roles.get(comp)=='eye',-shared,confirmed)
             ranked.append((score,path))
         if ranked:
             best=max(score for score,_ in ranked)
@@ -192,58 +258,85 @@ def color_inputs(p,d,s,body,slots,vals,materials,first=0,extras=(),active=(),vis
         return choices[comp]
     # Prioritise the face and eyes before the bounded material budget fills
     # on heavily accessorised outfits. Keep triangle order in the final stream.
-    # A component can bind several sRGB textures, including small detail maps.
-    # Try the largest first, after any explicitly named diffuse map.
-    def filter_size(resource):
-        width,height,_=records.get(refs.get(resource),(0,0,0))
-        return width*height
     ordered=body.splitlines()
     cmds={}
     targets=defaultdict(set)
     foreign=foreign_filters(s)
-    for component,bound in slots.values():
+    for command,(component,bound) in slots.items():
+        if visible is not None and command not in visible:
+            continue
         for slot,name in bound.items():
             if slot.startswith('filter'):
                 targets[slot,name].add(component)
+
+    def choose(command, comp, bindings):
+        if 'unresolved' in bindings:
+            return
+        if not bindings:
+            if comp in fallback and len(fallback[comp]) == 1:
+                return fallback[comp][0]
+            return local_diffuse(comp)
+        candidates = {}
+        paired = {refs[name].stem.lower()[:-1] for name in bindings.values()
+                  if name in refs and refs[name].stem.lower().endswith('n')}
+        explicit = next((key for key in reversed(bindings) if key in ('3', 'diffuse')), None)
+        for slot, name in bindings.items():
+            path = paths.get(refs.get(name))
+            if not path or slot == 'lightmap' or auxiliary(path.stem.lower()):
+                continue
+            stem = path.stem.lower()
+            if name in foreign:
+                continue
+            if slot.startswith('filter'):
+                if re.search(r'normal|mask|cutout|lightmap|glow|effect|specular|roughness|metallic|materialmap', slot):
+                    continue
+                if len(targets[slot,name]) > 1 and descriptor(path) and comp not in descriptor(path):
+                    continue
+            elif slot not in ('diffuse','0','1','2','3','9'):
+                continue
+            if re.search(r'\bf=\w+_unorm\b', stem):
+                continue
+            if slot == explicit and 'diffuse' in bindings:
+                strength = 5
+            elif slot == 'diffuse' or 'diffuse' in slot:
+                strength = 4
+            elif surface_rank(stem, paired) < 2:
+                strength = 3
+            elif slot.startswith('filter') or slot == '3':
+                strength = 2
+            elif slot in ('0','1','2') and (len(bindings) == 1 or any(
+                    auxiliary(refs[v].stem.lower()) for v in bindings.values() if v in refs)):
+                strength = 1
+            else:
+                continue
+            kind, rgb = classify(path)
+            if kind == 'invalid' and not (rgb and records[path][2] == 0 and slot in ('3','diffuse')):
+                continue
+            if kind == 'iris' and roles.get(comp) in ('hair','face'):
+                continue
+            if roles.get(comp) == 'eye' and kind == 'face':
+                continue
+            candidates[path] = max(strength, candidates.get(path, 0))
+        if not candidates:
+            return
+        highest = max(candidates.values())
+        choices = [path for path, rank in candidates.items() if rank == highest]
+        if len(choices) == 1:
+            return choices[0]
+        # Distinguish a small lookup from a full atlas only when both are
+        # active filters of the same mesh and the UVs support the atlas.
+        sizes = sorted(choices, key=lambda p: min(records[p][:2]), reverse=True)
+        if (highest == 2 and min(records[sizes[0]][:2]) >= 2*min(records[sizes[1]][:2])
+                and all(comp in descriptor(path) for path in sizes)):
+            points = ranges.get(command, ()) if ranges else samples.get(comp, ())
+            rgb = classify(sizes[0])[1]
+            if points and sum(max(rgb[i:i+3]) < 10 for _,i in points) < .78*len(points):
+                return sizes[0]
+
     for command in sorted(ordered,key=lambda c:(visible is not None and c not in visible,
                                                 roles.get(slots[c][0]) not in ('face','eye'))):
-        comp,bindings=slots[command];path=None
-        filtered=[slot for slot in bindings if slot.startswith('filter')]
-        filtered.reverse()
-        filtered.sort(key=lambda slot:filter_size(bindings[slot]),reverse=True)
-        # A newer explicit diffuse assignment wins over stale bindings. For
-        # consecutive unnamed sRGB filters, prefer the largest usable map.
-        explicit_slots=[slot for slot in reversed(bindings) if slot in ('3','diffuse')]
-        latest=next((slot for slot in reversed(bindings) if slot in ('3','diffuse') or slot.startswith('filter')),None)
-        order=filtered+explicit_slots if latest in filtered else explicit_slots+filtered
-        for slot in [*order,*surface_slots(bindings,refs)]:
-            f=paths.get(refs.get(bindings.get(slot)))
-            if slot.startswith('filter') and bindings[slot] in foreign:
-                continue
-            if f and re.search(r'(?:shine|gloss|specular|glow|emissive|normalmap|lightmap|mask|roughness|metallic|_n|_l)$',f.stem.lower()):
-                continue
-            # A global filter can be installed on every draw for one native texture.
-            if f and len(targets.get((slot,bindings.get(slot)),()))>1:
-                match=re.match(r'(?:components?-|c=)(\d+(?:-\d+)*)\s',f.name.lower())
-                if match and comp not in match[1].split('-'):
-                    continue
-            if f and roles.get(comp)=='eye' and classify(f)[0]=='face':
-                continue
-            if f and classify(f)[0]!='invalid' and not (classify(f)[0]=='iris' and roles.get(comp) in ('0','1','face')):
-                path=f;break
-        if not path and not bindings:
-            path=local_diffuse(comp)
-        if not path and not bindings and comp in fallback and len(fallback[comp])==1:
-            path=fallback[comp][0]
-        if not path and all('mask' in slot for slot in bindings) and comp not in ('0','1','2') and roles.get(comp)!='eye':
-            # Only accept a single active, local, explicitly named body atlas.
-            if len(diffuse)==1:
-                shared=next(iter(diffuse))
-                if shared not in records:records[shared]=cover.dds_record(shared,p,True)
-                if records[shared] and classify(shared)[0]=='base':path=shared
-        if 'unresolved' in bindings:
-            cmds[command]=command+' 0'
-            continue
+        comp,bindings=slots[command]
+        path=choose(command, comp, bindings)
         if path and path not in maps and first+len(maps)<192:
             idx=first+len(maps)+1
             materials[idx]=(path,records[path],roles.get(comp))
