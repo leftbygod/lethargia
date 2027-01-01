@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0.5
+
+- Improved WuWa texture selection in static previews and the 3D Viewer. Shared atlases now require evidence from active material bindings before they can be used across meshes.
+- Fixed resource name collisions between INI files, texture lookups across linked meshes and diagnostics for attached geometry.
+- Improved form and switch handling, including texture changes between active passes.
+
+## A personal note on the WuWa renderer (written for v0.2.0.5)
+
+My renderer is still pretty rough. I haven't found a reliable way to tell which texture belongs on every part of a model. Complex mods can look obviously wrong, and even some simpler ones do. Some mods use textures straight from the game. The viewer can't see those textures, so it shows the affected parts in gray. I've tested a fairly large library of mods, and the renderer gets a lot of them right.
+
+I've been thinking about a new way to read and display meshes. I work with AI on this project, and I have no idea yet how accurate that approach would be. Developing and training a model specifically for this task is another possibility. This is purely a hobby, and I have neither the time nor the money to take that on.
+
+I expect rendering to be much easier with DX12. Once Overtone is updated and its source code is available, I think there's a good chance these problems will go away.
+
+**P.S.** My renderer is a long way from perfect, and I make no claims to the contrary. I hope to keep improving it little by little so it can handle as many different texture setups as possible. I have no idea when I'll get there. I'm not even sure anyone uses this app, so I'm mostly writing this for my future self.
+
 ## 0.2.0
 
 - Open the 3D Viewer from a Wuthering Waves mod card. Rotate and zoom the model, select supported forms and try switches without editing the mod.
