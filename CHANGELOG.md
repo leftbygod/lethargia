@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Restored update discovery for older Stable installations, including v0.1.2, by using a three-part release tag. The application features are the same as in v0.2.0.5.
+
 ## 0.2.0.5
 
 - Improved WuWa texture selection in static previews and the 3D Viewer. Shared atlases now require evidence from active material bindings before they can be used across meshes.

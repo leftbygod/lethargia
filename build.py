@@ -11,7 +11,7 @@ import struct
 
 ROOT = Path(__file__).resolve().parent
 CSC = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-VERSION = "0.2.0.5"
+VERSION = "0.2.1"
 CHANNEL = "Stable"
 
 
